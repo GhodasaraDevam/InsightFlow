@@ -5,6 +5,7 @@ import { ProcessingStatus, StorageProvider } from "./document.constants.js";
 import type { IDocumentDocument } from "./document.types.js";
 import { ProcessingJob } from "../processing-jobs/processing-job.model.js";
 import { JobType, JobStatus, DEFAULT_MAX_ATTEMPTS } from "../processing-jobs/processing-job.constants.js";
+import { jobQueueService } from "../../queues/job-queue.service.js";
 import { cloudinaryService } from "../../services/cloudinary.service.js";
 import {
   validateDocumentFile,
@@ -150,14 +151,11 @@ export class DocumentService {
 
     // 3. Queue full processing job
     try {
-      await ProcessingJob.create({
-        userId: new Types.ObjectId(userId),
+      await jobQueueService.enqueueJob({
+        userId,
         documentId: documentDoc._id,
         jobType: JobType.FULL_PROCESSING,
-        status: JobStatus.QUEUED,
-        attempts: 0,
         maxAttempts: DEFAULT_MAX_ATTEMPTS,
-        progress: 0,
       });
 
       // Update processing status to QUEUED

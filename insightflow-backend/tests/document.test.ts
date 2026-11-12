@@ -252,7 +252,6 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
       userAgent: "test-agent",
       ipAddress: "127.0.0.1",
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      isRevoked: false,
     });
 
     userOneToken = generateAccessToken({
@@ -281,7 +280,6 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
       userAgent: "test-agent",
       ipAddress: "127.0.0.1",
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      isRevoked: false,
     });
 
     userTwoToken = generateAccessToken({
@@ -501,8 +499,7 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
     test("11. Handle MongoDB persistence failure after Cloudinary upload", async () => {
       // Simulate MongoDB failure by stubbing DocumentModel.create to throw
       const origCreate = DocumentModel.create;
-      // @ts-expect-error Mocking for test
-      DocumentModel.create = async () => {
+      (DocumentModel as unknown as { create: unknown }).create = async () => {
         throw new Error("Simulated MongoDB connection drop during document save");
       };
 
@@ -522,8 +519,7 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
 
     test("12. Attempt cleanup of uploaded asset when persistence fails", async () => {
       const origCreate = DocumentModel.create;
-      // @ts-expect-error Mocking for test
-      DocumentModel.create = async () => {
+      (DocumentModel as unknown as { create: unknown }).create = async () => {
         throw new Error("Simulated database failure");
       };
 

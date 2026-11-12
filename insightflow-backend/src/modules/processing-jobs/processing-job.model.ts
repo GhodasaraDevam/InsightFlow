@@ -67,6 +67,26 @@ const processingJobSchema = new Schema<IProcessingJobDocument>(
       type: Date,
       default: undefined,
     },
+    lockedBy: {
+      type: String,
+      default: undefined,
+    },
+    leaseToken: {
+      type: String,
+      default: undefined,
+    },
+    lockedAt: {
+      type: Date,
+      default: undefined,
+    },
+    leaseExpiresAt: {
+      type: Date,
+      default: undefined,
+    },
+    activeKey: {
+      type: String,
+      default: undefined,
+    },
   },
   {
     timestamps: true,
@@ -78,6 +98,17 @@ const processingJobSchema = new Schema<IProcessingJobDocument>(
 processingJobSchema.index({ status: 1, createdAt: 1 });
 processingJobSchema.index({ documentId: 1, jobType: 1 });
 processingJobSchema.index({ userId: 1, createdAt: -1 });
+processingJobSchema.index({ status: 1, nextRetryAt: 1, createdAt: 1 });
+processingJobSchema.index({ status: 1, leaseExpiresAt: 1 });
+
+// Unique partial index: exactly one active (queued or processing) job per activeKey
+processingJobSchema.index(
+  { activeKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { activeKey: { $type: "string" } },
+  }
+);
 
 export const ProcessingJob = mongoose.model<IProcessingJobDocument>(
   "ProcessingJob",

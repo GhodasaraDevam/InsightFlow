@@ -14,6 +14,11 @@ export interface IProcessingJob {
   startedAt?: Date;
   completedAt?: Date;
   nextRetryAt?: Date;
+  lockedBy?: string;
+  leaseToken?: string;
+  lockedAt?: Date;
+  leaseExpiresAt?: Date;
+  activeKey?: string;
   createdAt: Date;
   updatedAt: Date;
 }

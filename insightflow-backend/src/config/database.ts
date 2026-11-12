@@ -15,3 +15,15 @@ export const connectDatabase = async (): Promise<void> => {
         throw error;
     }
 };
+
+export const disconnectDatabase = async (): Promise<void> => {
+    try {
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.disconnect();
+            console.log("MongoDB connection closed cleanly");
+        }
+    } catch (error) {
+        console.error("Error during MongoDB disconnect:", error);
+        throw error;
+    }
+};

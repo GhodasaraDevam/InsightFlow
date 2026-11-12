@@ -5,3 +5,4 @@ export { DocumentChunk } from "../modules/document-chunks/document-chunk.model.j
 export { Conversation } from "../modules/conversations/conversation.model.js";
 export { Message } from "../modules/messages/message.model.js";
 export { ProcessingJob } from "../modules/processing-jobs/processing-job.model.js";
+export { DocumentExtraction } from "../modules/document-processing/document-extraction.model.js";

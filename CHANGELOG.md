@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Milestone 4 (Phase 4.2): PDF and DOCX Text Extraction
+- **PDF Extraction Engine**: Implemented `PdfExtractor` using `unpdf` with `Uint8Array` binary handling, preflight page count inspection (`proxy.numPages`), per-page text extraction, aggregate UTF-8 byte counting (`Buffer.byteLength`), embedded metadata retrieval, scanned document detection, and encrypted PDF detection. Cooperative cancellation checkpoints documented honestly.
+- **DOCX Extraction Engine**: Implemented `DocxExtractor` using `mammoth` for structured paragraph and table text extraction with pre-decompression ZIP archive validation and actual decompressed-byte metering via `zlib.inflateRawSync` with `maxOutputLength` (entry count, per-entry size, aggregate decompressed size, path traversal defense, and lying metadata protection).
+- **Extractor Factory**: Implemented `extractorFactory` with case-insensitive MIME and file extension resolution.
+- **Secure Cloudinary Downloader**: Implemented `DocumentDownloaderService` with short-lived signed URLs, exact endpoint allowlist (`api.cloudinary.com` and `res.cloudinary.com`), rejection of arbitrary subdomains/lookalikes, rejection of non-HTTPS, rejection of non-standard explicit ports and embedded credentials, HTTP redirect rejection (`redirect: "error"`), byte limit enforcement, and SHA-256 cryptographic checksum integrity checking.
+- **Single-Copy Persistence & BSON Size Safety**: Refactored `DocumentExtraction` model to store extracted text exclusively in `pages[].text`, completely eliminating duplicate full-text fields in MongoDB. Added virtual getter `extractedText` reconstructing text on demand. Verified actual BSON serialization byte size (< 16 MB) using `mongoose.mongo.BSON.calculateObjectSize`.
+- **Concurrency-Safe Versioning**: Enforced unique compound index `{ documentId: 1, extractionVersion: 1 }` with retry on duplicate key errors (code 11000) and deterministic sorting by `{ extractionVersion: -1, _id: -1 }`. Failed re-extractions preserve previous successful extraction results.
+- **Atomic Lease-Fenced Transactional Persistence & Bounded Lease Extension**: Protected extraction writes and `DocumentModel` status updates inside a MongoDB transaction that executes an exclusive conditional write on `ProcessingJob` matching `{ _id: jobId, leaseToken, status: 'processing', leaseExpiresAt: { $gt: now } }`, updating `lockedAt: now` and atomically extending `leaseExpiresAt: persistenceExpiresAt` (default 30s). Strictly bounds transaction duration (`maxPersistenceTxMs`, 15s) and enforces safety margins before commit, preventing stale recovery sweepers from reclaiming active persistence jobs.
+- **Dedicated Test TypeScript Configuration**: Added `tsconfig.test.json` and `npm run typecheck:tests` script extending the base TypeScript configuration to typecheck test files with strict type safety, resolving IDE diagnostics while keeping production builds focused on `src/`.
+- **Bounded Additive Jitter Alignment**: Corrected retry backoff terminology from "Full Jitter" to "Bounded Additive Jitter" across code and documentation to match the mathematical formula $\min(\text{cap}, \text{base} \cdot 2^{\text{attempts}-1}) + \text{random}(0, 0.25 \times \text{expDelay})$.
+- **Truthful Status Progression**: Extraction completion advances `document.processingStatus` to `chunking` with intermediate job progress at 35%, leaving `processingCompletedAt` unset until embeddings are generated.
+- **Worker Handler Integration**: Replaced Phase 4.1 scaffold handler with `documentExtractionJobHandler` as default processing handler in `DocumentWorker`.
+- **Automated Test Suite**: Added 49 automated tests (130 total tests passing across backend) covering PDF/DOCX extractors, downloader integrity, Cloudinary exact host validation, port/credential rejection, ZIP bomb/lying-metadata/traversal guards, actual BSON serialization limits, concurrency-safe versioning, atomic lease-fenced worker persistence, bounded lease extension, transaction bound abort safety, and heartbeat concurrency.
+
+### Added - Milestone 4 (Phase 4.1): Background Job Infrastructure
+- **MongoDB-Backed Queue Engine**: Implemented `JobQueueService` utilizing the existing `processing_jobs` collection with atomic lease management.
+- **Atomic FIFO Job Claiming**: Multi-worker concurrency safety using single-document atomic `findOneAndUpdate` with unique lease token assignment.
+- **Unique Lease Tokens & Heartbeats**: Dynamic lease token generation and periodic heartbeat renewal (`renewLease`) preventing stale worker overwrites.
+- **Stale Job Crash Recovery**: Atomic recovery sweeper (`releaseStaleJobs`) requeuing expired leases with exponential backoff or marking failed after exhausting max attempts.
+- **Duplicate Job Prevention**: Partial unique index on sparse `activeKey` (`${documentId}:${jobType}`) preventing concurrent duplicate active jobs.
+- **Standalone Document Worker**: Executable background worker (`src/workers/document-worker.ts`) with graceful shutdown (`SIGTERM`/`SIGINT`) and configurable concurrency.
+- **Automated Test Suite**: Added 18 automated queue engine and worker tests (81 total tests passing across backend).
+
 ## [1.2.0] - 2026-11-06
 
 ### Added - Milestone 3: Document Upload & Cloudinary Storage
