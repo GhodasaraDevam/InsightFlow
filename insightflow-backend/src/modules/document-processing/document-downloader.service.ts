@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
 import { cloudinaryService } from "../../services/cloudinary.service.js";
+import { localStorageProvider } from "../storage/local-storage.provider.js";
+import {
+  StorageFileNotFoundError,
+  StorageChecksumError,
+  StorageCorruptedError,
+} from "../storage/storage.errors.js";
 import {
   DownloadTimeoutError,
   StorageNetworkError,
@@ -15,6 +21,9 @@ export interface DownloadDocumentInput {
   extension: string;
   checksum?: string;
   expectedSize?: number;
+  storageProvider?: string;
+  userId?: string;
+  documentId?: string;
 }
 
 export interface DownloadDocumentOptions {
@@ -36,9 +45,10 @@ export const isTrustedCloudinaryHost = (hostname: string): boolean => {
 
 export class DocumentDownloaderService {
   /**
-   * Downloads a document securely from Cloudinary using short-lived signed URLs.
-   * Enforces TLS, domain origin verification, download timeout, maximum size limits,
+   * Downloads a document securely from the appropriate storage provider (Local or Cloudinary).
+   * For Cloudinary: enforces TLS, domain origin verification, download timeout, maximum size limits,
    * and SHA-256 cryptographic checksum integrity verification.
+   * For Local: enforces path traversal / symlink security, file existence, size limits, and checksum integrity.
    */
   public async downloadDocument(
     input: DownloadDocumentInput,
@@ -58,6 +68,78 @@ export class DocumentDownloaderService {
     if (!input.storageKey) {
       throw new CorruptedDocumentError("Document has no storage key configured");
     }
+
+    // Local filesystem storage retrieval path
+    if (input.storageProvider === "local") {
+      return this.downloadFromLocalStorage(input, options);
+    }
+
+    // Cloudinary storage retrieval path
+    return this.downloadFromCloudinaryStorage(input, options);
+  }
+
+  /**
+   * Reads a document from local storage with security and integrity checks.
+   */
+  private async downloadFromLocalStorage(
+    input: DownloadDocumentInput,
+    options: DownloadDocumentOptions
+  ): Promise<Buffer> {
+    const signal = options.signal;
+    const timeoutMs = options.timeoutMs ?? env.EXTRACTION_DOWNLOAD_TIMEOUT_MS;
+
+    let buffer: Buffer;
+
+    try {
+      buffer = await localStorageProvider.read(input.storageKey, {
+        checksum: input.checksum,
+        expectedSize: input.expectedSize,
+        timeoutMs,
+        signal,
+      });
+    } catch (readError) {
+      if (readError instanceof StorageFileNotFoundError) {
+        throw new CorruptedDocumentError(
+          `Document asset not found in storage provider (HTTP 404)`
+        );
+      }
+      if (readError instanceof StorageChecksumError) {
+        throw new ChecksumMismatchError(
+          readError.expectedChecksum,
+          readError.actualChecksum
+        );
+      }
+      if (readError instanceof StorageCorruptedError) {
+        throw new CorruptedDocumentError(readError.message);
+      }
+      if (signal?.aborted) {
+        throw new Error("Download aborted by worker shutdown");
+      }
+      throw readError;
+    }
+
+    if (buffer.length > env.EXTRACTION_MAX_FILE_SIZE_BYTES) {
+      throw new ExtractionSizeLimitExceededError(
+        `Downloaded file size (${buffer.length} bytes) exceeds maximum allowed limit (${env.EXTRACTION_MAX_FILE_SIZE_BYTES} bytes)`
+      );
+    }
+
+    if (buffer.length === 0) {
+      throw new CorruptedDocumentError("Downloaded document payload is empty (0 bytes)");
+    }
+
+    return buffer;
+  }
+
+  /**
+   * Downloads a document securely from Cloudinary using short-lived signed URLs.
+   */
+  private async downloadFromCloudinaryStorage(
+    input: DownloadDocumentInput,
+    options: DownloadDocumentOptions
+  ): Promise<Buffer> {
+    const signal = options.signal;
+    const timeoutMs = options.timeoutMs ?? env.EXTRACTION_DOWNLOAD_TIMEOUT_MS;
 
     const format = input.extension ? input.extension.replace(/^\./, "") : undefined;
 

@@ -39,9 +39,19 @@ const conversationSchema = new Schema<IConversationDocument>(
       },
       default: ConversationStatus.ACTIVE,
     },
+    messageCount: {
+      type: Number,
+      default: 0,
+      min: [0, "Message count cannot be negative"],
+    },
     lastMessageAt: {
       type: Date,
       default: undefined,
+    },
+    activeTurn: {
+      lockedAt: { type: Date, default: undefined },
+      lockedBy: { type: String, default: undefined },
+      expiresAt: { type: Date, default: undefined },
     },
   },
   {
@@ -53,8 +63,27 @@ const conversationSchema = new Schema<IConversationDocument>(
 // Indexes
 conversationSchema.index({ userId: 1, lastMessageAt: -1 });
 conversationSchema.index({ userId: 1, updatedAt: -1 });
+conversationSchema.index({ userId: 1, status: 1 });
 
 export const Conversation = mongoose.model<IConversationDocument>(
   "Conversation",
   conversationSchema
 );
+
+export function toSafeConversation(
+  doc: IConversationDocument | (any & { _id: mongoose.Types.ObjectId })
+) {
+  return {
+    id: doc._id.toString(),
+    title: doc.title,
+    description: doc.description,
+    documentIds: Array.isArray(doc.documentIds)
+      ? doc.documentIds.map((id: any) => id.toString())
+      : [],
+    status: doc.status,
+    messageCount: doc.messageCount ?? 0,
+    lastMessageAt: doc.lastMessageAt,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}

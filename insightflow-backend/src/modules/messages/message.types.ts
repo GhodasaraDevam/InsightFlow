@@ -1,11 +1,18 @@
-import type { Document, Types, Model } from "mongoose";
+import type { Document, Types } from "mongoose";
 import type { MessageRole, MessageStatus } from "./message.constants.js";
 
 export interface Citation {
   documentId: Types.ObjectId;
   chunkId: Types.ObjectId;
   content: string;
+  sourceId?: string;
+  documentName?: string;
+  snippet?: string;
   pageNumber?: number;
+  pageStart?: number;
+  pageEnd?: number;
+  section?: string;
+  heading?: string;
   relevanceScore?: number;
 }
 
@@ -27,11 +34,14 @@ export interface IMessage {
   userId: Types.ObjectId;
   role: MessageRole;
   content: string;
+  sequence: number;
+  requestId?: string;
   citations: Citation[];
   attachments: Attachment[];
   model?: string;
   tokenUsage?: TokenUsage;
   processingTime?: number;
+  metadata?: Record<string, unknown>;
   status: MessageStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -43,3 +53,58 @@ export interface IMessageSchemaFields extends Omit<IMessage, "_id" | "model"> {
 }
 
 export interface IMessageDocument extends Omit<IMessage, "_id" | "model">, Document {}
+
+export interface SafeCitationResponse {
+  documentId: string;
+  chunkId: string;
+  content: string;
+  sourceId?: string;
+  documentName?: string;
+  snippet?: string;
+  pageNumber?: number;
+  pageStart?: number;
+  pageEnd?: number;
+  section?: string;
+  heading?: string;
+  relevanceScore?: number;
+}
+
+export interface SafeMessageResponse {
+  id: string;
+  conversationId: string;
+  role: MessageRole;
+  content: string;
+  sequence: number;
+  requestId?: string;
+  citations: SafeCitationResponse[];
+  attachments: {
+    documentId: string;
+    fileName: string;
+    mimeType: string;
+  }[];
+  model?: string;
+  tokenUsage?: TokenUsage;
+  processingTime?: number;
+  metadata?: Record<string, unknown>;
+  status: MessageStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ListMessagesQuery {
+  page: number;
+  limit: number;
+  sortOrder: "asc" | "desc";
+}
+
+export interface PaginatedMessagesResponse {
+  messages: SafeMessageResponse[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalMessages: number;
+    totalPages: number;
+    hasNextPage: boolean;
+    hasPrevPage: boolean;
+  };
+}

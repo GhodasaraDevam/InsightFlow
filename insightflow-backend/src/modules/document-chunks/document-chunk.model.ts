@@ -22,10 +22,41 @@ const documentChunkSchema = new Schema<IDocumentChunkDocument>(
       ref: "Document",
       required: [true, "Document ID is required"],
     },
+    extractionId: {
+      type: Schema.Types.ObjectId,
+      ref: "DocumentExtraction",
+      default: undefined,
+    },
+    extractionVersion: {
+      type: Number,
+      min: [1, "Extraction version must be at least 1"],
+      default: undefined,
+    },
+    generationId: {
+      type: String,
+      required: [
+        function (this: any) {
+          return this?.isNew ?? true;
+        },
+        "Generation ID is required",
+      ],
+      trim: true,
+      validate: {
+        validator: function (v?: string | null) {
+          if (v === undefined || v === null) return true;
+          return typeof v === "string" && v.trim().length > 0;
+        },
+        message: "Generation ID cannot be empty",
+      },
+    },
     chunkIndex: {
       type: Number,
       required: [true, "Chunk index is required"],
       min: [0, "Chunk index cannot be negative"],
+      validate: {
+        validator: Number.isInteger,
+        message: "Chunk index must be an integer",
+      },
     },
     content: {
       type: String,
@@ -39,11 +70,55 @@ const documentChunkSchema = new Schema<IDocumentChunkDocument>(
     characterCount: {
       type: Number,
       min: [0, "Character count cannot be negative"],
+      validate: {
+        validator: function (v?: number | null) {
+          if (v === undefined || v === null) return true;
+          return Number.isInteger(v) && v >= 0;
+        },
+        message: "Character count must be a non-negative integer",
+      },
       default: undefined,
     },
     pageNumber: {
       type: Number,
       min: [1, "Page number must be at least 1"],
+      default: undefined,
+    },
+    pageStart: {
+      type: Number,
+      min: [1, "Page start must be at least 1"],
+      validate: {
+        validator: function (v?: number | null) {
+          if (v === undefined || v === null) return true;
+          return Number.isInteger(v) && v >= 1;
+        },
+        message: "Page start must be a positive integer",
+      },
+      default: undefined,
+    },
+    pageEnd: {
+      type: Number,
+      min: [1, "Page end must be at least 1"],
+      validate: [
+        {
+          validator: function (v?: number | null) {
+            if (v === undefined || v === null) return true;
+            return Number.isInteger(v) && v >= 1;
+          },
+          message: "Page end must be a positive integer",
+        },
+        {
+          validator: function (this: any, v?: number | null) {
+            if (v === undefined || v === null) return true;
+            const start = this?.pageStart ?? this?.get?.("pageStart");
+            if (start !== undefined && start !== null) {
+              return v >= start;
+            }
+            return true;
+          },
+          message: "Page end cannot be less than page start",
+        },
+      ],
       default: undefined,
     },
     startOffset: {
@@ -54,6 +129,11 @@ const documentChunkSchema = new Schema<IDocumentChunkDocument>(
     endOffset: {
       type: Number,
       min: [0, "End offset cannot be negative"],
+      default: undefined,
+    },
+    chunkerVersion: {
+      type: String,
+      trim: true,
       default: undefined,
     },
     embedding: {
@@ -81,11 +161,17 @@ const documentChunkSchema = new Schema<IDocumentChunkDocument>(
   }
 );
 
-// Unique compound index: one chunk index per document
-documentChunkSchema.index({ documentId: 1, chunkIndex: 1 }, { unique: true });
+// 1. Unique compound index: generation-scoped chunk ordering
+documentChunkSchema.index(
+  { documentId: 1, generationId: 1, chunkIndex: 1 },
+  { unique: true }
+);
 
-// Query chunks by user and document (for ownership verification)
-documentChunkSchema.index({ userId: 1, documentId: 1 });
+// 2. Tenant-scoped query index
+documentChunkSchema.index({ userId: 1, documentId: 1, generationId: 1, chunkIndex: 1 });
+
+// 3. Extraction lookup index
+documentChunkSchema.index({ documentId: 1, extractionVersion: 1 });
 
 /**
  * FUTURE: MongoDB Atlas Vector Search Index

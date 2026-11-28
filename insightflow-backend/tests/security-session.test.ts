@@ -6,7 +6,7 @@ import cookieParser from "cookie-parser";
 import app from "../src/app.js";
 import { User } from "../src/modules/users/user.model.js";
 import { Session } from "../src/modules/sessions/session.model.js";
-import { UserRole, AccountStatus } from "../src/modules/users/user.constants.js";
+import { UserRole } from "../src/modules/users/user.constants.js";
 import { authenticate } from "../src/middlewares/authenticate.middleware.js";
 import { requireRole } from "../src/middlewares/authorize.middleware.js";
 import { errorHandler } from "../src/middlewares/error-handler.middleware.js";

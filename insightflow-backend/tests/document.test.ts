@@ -215,7 +215,6 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
   let userOneId: string;
   let userTwoId: string;
   let userOneToken: string;
-  let userTwoToken: string;
 
   // Cloudinary service spy & mock state
   const originalUpload = cloudinaryService.uploadDocument;
@@ -274,20 +273,12 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
     });
     userTwoId = u2._id.toString();
 
-    const session2 = await Session.create({
+    await Session.create({
       userId: u2._id,
       refreshTokenHash: "mock_hash_2",
       userAgent: "test-agent",
       ipAddress: "127.0.0.1",
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    });
-
-    userTwoToken = generateAccessToken({
-      sub: userTwoId,
-      email: u2.email,
-      role: u2.role,
-      sessionId: session2._id.toString(),
-      tokenVersion: 0,
     });
   });
 

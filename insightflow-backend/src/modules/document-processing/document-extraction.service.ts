@@ -102,13 +102,16 @@ export class DocumentExtractionService {
     document.processingStatus = ProcessingStatus.EXTRACTING;
     await document.save();
 
-    // 3. Download original file from Cloudinary with checksum validation
+    // 3. Download original file from storage provider with checksum validation
     const fileBuffer = await documentDownloaderService.downloadDocument(
       {
         storageKey: document.storageKey,
         extension: document.extension,
         checksum: document.checksum,
         expectedSize: document.fileSize,
+        storageProvider: document.storageProvider,
+        userId: document.userId.toString(),
+        documentId: document._id.toString(),
       },
       signal
     );

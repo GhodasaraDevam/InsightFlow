@@ -91,16 +91,35 @@ export class DocumentController {
       }
 
       const documentId = req.params.id as string;
-      const downloadData = await documentService.generateDownloadUrl(
+      const downloadResult = await documentService.getDownload(
         userId,
         documentId
       );
 
-      res.status(200).json({
-        success: true,
-        message: "Temporary download URL generated successfully",
-        data: downloadData,
-      });
+      if (downloadResult.type === "url") {
+        res.status(200).json({
+          success: true,
+          message: "Temporary download URL generated successfully",
+          data: {
+            downloadUrl: downloadResult.downloadUrl,
+            expiresAt: downloadResult.expiresAt,
+            expiresInSeconds: downloadResult.expiresInSeconds,
+          },
+        });
+        return;
+      }
+
+      // Local storage stream download
+      res.setHeader("Content-Type", downloadResult.mimeType);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${encodeURIComponent(downloadResult.originalName)}"; filename*=UTF-8''${encodeURIComponent(downloadResult.originalName)}`
+      );
+      if (downloadResult.fileSize) {
+        res.setHeader("Content-Length", downloadResult.fileSize);
+      }
+
+      downloadResult.stream.pipe(res);
     } catch (error) {
       next(error);
     }

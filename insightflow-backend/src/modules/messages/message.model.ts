@@ -1,6 +1,6 @@
 import mongoose, { Schema } from "mongoose";
-import type { IMessageDocument, IMessageSchemaFields } from "./message.types.js";
-import { MESSAGE_ROLES, MESSAGE_STATUSES, MessageRole, MessageStatus } from "./message.constants.js";
+import type { IMessageSchemaFields } from "./message.types.js";
+import { MESSAGE_ROLES, MESSAGE_STATUSES, MessageStatus } from "./message.constants.js";
 
 const citationSchema = new Schema(
   {
@@ -18,9 +18,37 @@ const citationSchema = new Schema(
       type: String,
       required: true,
     },
+    sourceId: {
+      type: String,
+      default: undefined,
+    },
+    documentName: {
+      type: String,
+      default: undefined,
+    },
+    snippet: {
+      type: String,
+      default: undefined,
+    },
     pageNumber: {
       type: Number,
       min: 1,
+    },
+    pageStart: {
+      type: Number,
+      min: 1,
+    },
+    pageEnd: {
+      type: Number,
+      min: 1,
+    },
+    section: {
+      type: String,
+      default: undefined,
+    },
+    heading: {
+      type: String,
+      default: undefined,
     },
     relevanceScore: {
       type: Number,
@@ -79,6 +107,16 @@ const messageSchema = new Schema<IMessageSchemaFields>(
       },
       required: [true, "Message role is required"],
     },
+    sequence: {
+      type: Number,
+      required: [true, "Message sequence is required"],
+      min: [1, "Sequence must be at least 1"],
+    },
+    requestId: {
+      type: String,
+      trim: true,
+      default: undefined,
+    },
     content: {
       type: String,
       required: [true, "Message content is required"],
@@ -105,6 +143,10 @@ const messageSchema = new Schema<IMessageSchemaFields>(
       min: [0, "Processing time cannot be negative"],
       default: undefined,
     },
+    metadata: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+    },
     status: {
       type: String,
       enum: {
@@ -120,8 +162,57 @@ const messageSchema = new Schema<IMessageSchemaFields>(
   }
 );
 
-// Indexes for pagination and querying
+// Indexes for pagination, ordering, idempotency, and querying
+messageSchema.index({ conversationId: 1, sequence: 1 }, { unique: true });
+messageSchema.index(
+  { conversationId: 1, requestId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { requestId: { $type: "string" } },
+  }
+);
 messageSchema.index({ conversationId: 1, createdAt: 1 });
 messageSchema.index({ userId: 1, createdAt: -1 });
 
 export const Message = mongoose.model<IMessageSchemaFields>("Message", messageSchema);
+
+export function toSafeMessage(doc: any) {
+  return {
+    id: doc._id.toString(),
+    conversationId: doc.conversationId.toString(),
+    role: doc.role,
+    content: doc.content,
+    sequence: doc.sequence,
+    requestId: doc.requestId,
+    citations: Array.isArray(doc.citations)
+      ? doc.citations.map((c: any) => ({
+          documentId: c.documentId?.toString?.() ?? String(c.documentId),
+          chunkId: c.chunkId?.toString?.() ?? String(c.chunkId),
+          content: c.content,
+          sourceId: c.sourceId,
+          documentName: c.documentName,
+          snippet: c.snippet,
+          pageNumber: c.pageNumber,
+          pageStart: c.pageStart,
+          pageEnd: c.pageEnd,
+          section: c.section,
+          heading: c.heading,
+          relevanceScore: c.relevanceScore,
+        }))
+      : [],
+    attachments: Array.isArray(doc.attachments)
+      ? doc.attachments.map((a: any) => ({
+          documentId: a.documentId?.toString?.() ?? String(a.documentId),
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+        }))
+      : [],
+    model: doc.model,
+    tokenUsage: doc.tokenUsage,
+    processingTime: doc.processingTime,
+    metadata: doc.metadata,
+    status: doc.status,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}

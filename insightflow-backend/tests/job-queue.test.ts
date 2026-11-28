@@ -307,6 +307,129 @@ describe("Milestone 4: Background Job Infrastructure & Queue Engine Tests", () =
       assert.ok(jobAfter);
       assert.equal(jobAfter.status, JobStatus.PROCESSING);
     });
+
+    test("9.1 completeJob rejects completion if worker lease has expired even with matching leaseToken", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-expired", userId: testUserId });
+      assert.ok(claimed);
+
+      // Artificially expire the lease in the database
+      await ProcessingJob.updateOne(
+        { _id: claimed._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() - 5000) } }
+      );
+
+      // Attempt completion with valid token but expired lease
+      const completed = await jobQueueService.completeJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+      });
+
+      assert.equal(completed, null, "Must reject completion on expired lease");
+
+      // Verify job was NOT marked COMPLETED
+      const jobAfter = await ProcessingJob.findById(claimed._id);
+      assert.ok(jobAfter);
+      assert.equal(jobAfter.status, JobStatus.PROCESSING);
+
+      // Verify document was NOT marked COMPLETED
+      const doc = await DocumentModel.findById(testDocId1);
+      assert.notEqual(doc?.processingStatus, ProcessingStatus.COMPLETED);
+    });
+
+    test("9.2 completeJob rejects completion on a reclaimed job and preserves Worker B's ownership", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimedA = await jobQueueService.claimNextJob({ workerId: "worker-A", userId: testUserId });
+      assert.ok(claimedA);
+
+      // Worker A's lease expires and sweeper reclaims it
+      await ProcessingJob.updateOne(
+        { _id: claimedA._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() - 5000) } }
+      );
+      await jobQueueService.releaseStaleJobs({ userId: testUserId });
+      await ProcessingJob.updateOne(
+        { _id: claimedA._id },
+        { $set: { nextRetryAt: new Date(Date.now() - 1000) } }
+      );
+
+      // Worker B claims the reclaimed job
+      const claimedB = await jobQueueService.claimNextJob({ workerId: "worker-B", userId: testUserId });
+      assert.ok(claimedB);
+      assert.notEqual(claimedB.leaseToken, claimedA.leaseToken);
+
+      // Worker A attempts to complete the job
+      const completedA = await jobQueueService.completeJob({
+        jobId: claimedA._id,
+        leaseToken: claimedA.leaseToken!,
+      });
+      assert.equal(completedA, null);
+
+      // Job remains in PROCESSING under Worker B
+      const jobDb = await ProcessingJob.findById(claimedA._id);
+      assert.ok(jobDb);
+      assert.equal(jobDb.status, JobStatus.PROCESSING);
+      assert.equal(jobDb.lockedBy, "worker-B");
+      assert.equal(jobDb.leaseToken, claimedB.leaseToken);
+    });
+
+    test("9.3 repeated completeJob call is rejected idempotently (cannot complete already COMPLETED job)", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-idempotent", userId: testUserId });
+      assert.ok(claimed);
+
+      const firstComplete = await jobQueueService.completeJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+      });
+      assert.ok(firstComplete);
+
+      // Second completion attempt with the same token
+      const secondComplete = await jobQueueService.completeJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+      });
+      assert.equal(secondComplete, null, "Second completion call must return null");
+    });
+
+    test("9.4 completeJob rejects completion if worker lease is within safety margin of expiring", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-margin", userId: testUserId });
+      assert.ok(claimed);
+
+      // Set lease to expire in 2000ms (default safety margin is 5000ms)
+      await ProcessingJob.updateOne(
+        { _id: claimed._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() + 2000) } }
+      );
+
+      const completed = await jobQueueService.completeJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+      });
+
+      assert.equal(completed, null, "Must reject completion when lease is within safety margin");
+
+      const jobAfter = await ProcessingJob.findById(claimed._id);
+      assert.ok(jobAfter);
+      assert.equal(jobAfter.status, JobStatus.PROCESSING);
+    });
   });
 
   describe("Job Failure, Retries & Max Attempts", () => {
@@ -407,6 +530,155 @@ describe("Milestone 4: Background Job Infrastructure & Queue Engine Tests", () =
 
       const doc = await DocumentModel.findById(testDocId1);
       assert.equal(doc?.processingStatus, ProcessingStatus.FAILED);
+    });
+
+    test("12.1 failJob rejects failure if worker lease has expired without mutating job or document", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+        maxAttempts: 3,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-exp-fail", userId: testUserId });
+      assert.ok(claimed);
+
+      // Expire lease
+      await ProcessingJob.updateOne(
+        { _id: claimed._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() - 5000) } }
+      );
+
+      const failed = await jobQueueService.failJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+        error: new Error("Late failure attempt"),
+        isPermanent: true,
+      });
+
+      assert.equal(failed, null, "Must reject failure on expired lease");
+
+      // Verify job remained PROCESSING (not FAILED or QUEUED)
+      const jobAfter = await ProcessingJob.findById(claimed._id);
+      assert.ok(jobAfter);
+      assert.equal(jobAfter.status, JobStatus.PROCESSING);
+
+      // Verify document was NOT marked FAILED
+      const doc = await DocumentModel.findById(testDocId1);
+      assert.notEqual(doc?.processingStatus, ProcessingStatus.FAILED);
+    });
+
+    test("12.2 failJob cannot fail a reclaimed job or mutate document status when Worker B has claimed it", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+        maxAttempts: 3,
+      });
+
+      const claimedA = await jobQueueService.claimNextJob({ workerId: "worker-A", userId: testUserId });
+      assert.ok(claimedA);
+
+      // Worker A stalls, lease expires, sweeper reclaims
+      await ProcessingJob.updateOne(
+        { _id: claimedA._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() - 5000) } }
+      );
+      await jobQueueService.releaseStaleJobs({ userId: testUserId });
+      await ProcessingJob.updateOne(
+        { _id: claimedA._id },
+        { $set: { nextRetryAt: new Date(Date.now() - 1000) } }
+      );
+
+      // Worker B claims the job
+      const claimedB = await jobQueueService.claimNextJob({ workerId: "worker-B", userId: testUserId });
+      assert.ok(claimedB);
+      assert.notEqual(claimedB.leaseToken, claimedA.leaseToken);
+
+      // Worker A attempts terminal failure with stale leaseToken
+      const failedA = await jobQueueService.failJob({
+        jobId: claimedA._id,
+        leaseToken: claimedA.leaseToken!,
+        error: "Worker A permanent error",
+        isPermanent: true,
+      });
+
+      assert.equal(failedA, null, "Stale worker A must fail to mutate job");
+
+      // Verify Worker B's active job is preserved in PROCESSING
+      const jobDb = await ProcessingJob.findById(claimedA._id);
+      assert.ok(jobDb);
+      assert.equal(jobDb.status, JobStatus.PROCESSING);
+      assert.equal(jobDb.lockedBy, "worker-B");
+
+      // Verify document was NOT set to FAILED by Worker A
+      const doc = await DocumentModel.findById(testDocId1);
+      assert.notEqual(doc?.processingStatus, ProcessingStatus.FAILED);
+    });
+
+    test("12.3 failJob does not overwrite document status if document is already COMPLETED", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-post-cutover", userId: testUserId });
+      assert.ok(claimed);
+
+      // Simulate cutover previously completed on DocumentModel
+      await DocumentModel.updateOne(
+        { _id: testDocId1 },
+        {
+          $set: {
+            processingStatus: ProcessingStatus.COMPLETED,
+            processingCompletedAt: new Date(),
+            activeChunkGenerationId: "gen_active_123",
+          },
+        }
+      );
+
+      // Worker fails post-cutover
+      const failed = await jobQueueService.failJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+        error: "Post-cutover error",
+        isPermanent: true,
+      });
+
+      assert.ok(failed);
+      assert.equal(failed.status, JobStatus.FAILED);
+
+      // Verify document status remains COMPLETED (was NOT overwritten to FAILED)
+      const doc = await DocumentModel.findById(testDocId1);
+      assert.ok(doc);
+      assert.equal(doc.processingStatus, ProcessingStatus.COMPLETED);
+      assert.equal(doc.activeChunkGenerationId, "gen_active_123");
+    });
+
+    test("12.4 failJob rejects failure if worker lease is within safety margin of expiring", async () => {
+      await jobQueueService.enqueueJob({
+        userId: testUserId,
+        documentId: testDocId1,
+      });
+
+      const claimed = await jobQueueService.claimNextJob({ workerId: "worker-fail-margin", userId: testUserId });
+      assert.ok(claimed);
+
+      // Set lease to expire in 2000ms (default safety margin is 5000ms)
+      await ProcessingJob.updateOne(
+        { _id: claimed._id },
+        { $set: { leaseExpiresAt: new Date(Date.now() + 2000) } }
+      );
+
+      const failed = await jobQueueService.failJob({
+        jobId: claimed._id,
+        leaseToken: claimed.leaseToken!,
+        error: new Error("Margin test failure"),
+      });
+
+      assert.equal(failed, null, "Must reject failure when lease is within safety margin");
+
+      const jobAfter = await ProcessingJob.findById(claimed._id);
+      assert.ok(jobAfter);
+      assert.equal(jobAfter.status, JobStatus.PROCESSING);
     });
   });
 

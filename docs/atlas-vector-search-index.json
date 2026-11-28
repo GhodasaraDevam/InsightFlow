@@ -1,0 +1,36 @@
+{
+  "name": "vector_index_document_embeddings",
+  "database": "insightflow",
+  "collectionName": "document_embeddings",
+  "type": "vectorSearch",
+  "definition": {
+    "fields": [
+      {
+        "type": "vector",
+        "path": "embedding",
+        "numDimensions": 1536,
+        "similarity": "cosine"
+      },
+      {
+        "type": "filter",
+        "path": "userId"
+      },
+      {
+        "type": "filter",
+        "path": "documentId"
+      },
+      {
+        "type": "filter",
+        "path": "chunkGenerationId"
+      },
+      {
+        "type": "filter",
+        "path": "embeddingGenerationId"
+      },
+      {
+        "type": "filter",
+        "path": "embeddingProfileId"
+      }
+    ]
+  }
+}

@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "NODE_ENV=test tsx --test tests/**/*.test.ts",
+    "test": "NODE_ENV=test tsx --import ./tests/test-env-guard.ts --test tests/**/*.test.ts",
+    "test:unit": "NODE_ENV=test MONGODB_URI=mongodb://127.0.0.1:27017/unused_unit_test tsx --test tests/bm25-search.test.ts tests/cohere-reranker-provider.test.ts tests/context-assembly.test.ts tests/document-chunk-evolution.test.ts tests/embedding-input-preparer.test.ts tests/embedding-provider.test.ts tests/env-config.test.ts tests/grounded-answer.test.ts tests/hybrid-retrieval.test.ts tests/llm-provider.test.ts tests/local-bm25-retrieval.test.ts tests/local-hybrid-retrieval.test.ts tests/local-vector-retrieval.test.ts tests/mock-reranker-provider.test.ts tests/ollama-embedding-provider.test.ts tests/ollama-llm-provider.test.ts tests/query-rewriter.test.ts tests/reranking-service.test.ts tests/retrieval-evaluation.test.ts tests/retrieval-metrics.test.ts tests/rrf.test.ts tests/search-reranking-integration.test.ts tests/sse-protocol.test.ts tests/streaming-llm-provider.test.ts tests/text-chunker.test.ts tests/test-harness-isolation.test.ts tests/api-lifecycle.test.ts tests/local-storage-provider.test.ts tests/local-storage-security.test.ts tests/document-storage-integration.test.ts tests/local-reranking.test.ts tests/frontend-api-readiness.test.ts",
+    "test:integration": "NODE_ENV=test tsx --import ./tests/test-env-guard.ts --test tests/active-generation-resolver.test.ts tests/answer-api.test.ts tests/auth.test.ts tests/chunk-persistence.test.ts tests/conversation-lifecycle.test.ts tests/conversation-rag.test.ts tests/document-extraction.test.ts tests/document-worker-integration.test.ts tests/document.test.ts tests/embedding-persistence.test.ts tests/embedding-worker-integration.test.ts tests/job-queue.test.ts tests/lock-renewal-and-recovery.test.ts tests/query-embedding.test.ts tests/retrieval-service.test.ts tests/security-session.test.ts tests/semantic-search-api.test.ts tests/streaming-conversation-rag.test.ts tests/vector-search-pipeline.test.ts tests/local-rag-e2e.test.ts",
+    "smoke:local": "NODE_ENV=test TEST_MONGODB_URI=mongodb://127.0.0.1:27017/insightflow_test tsx scripts/run-local-rag-smoke.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
@@ -12,7 +15,8 @@
     "dev:worker": "tsx watch src/workers/document-worker.ts",
     "start:worker": "tsx src/workers/document-worker.ts",
     "typecheck": "tsc --noEmit",
-    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
+    "evaluate:retrieval": "NODE_ENV=test tsx scripts/run-retrieval-eval.ts"
   },
   "keywords": [],
   "author": "",
@@ -31,6 +35,7 @@
     "mammoth": "^1.13.0",
     "mongoose": "^9.12.0",
     "multer": "^2.5.0",
+    "openai": "^7.56.0",
     "unpdf": "^2.1.0",
     "zod": "^4.6.7"
   },

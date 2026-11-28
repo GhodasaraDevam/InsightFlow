@@ -19,6 +19,8 @@ export interface IProcessingJob {
   lockedAt?: Date;
   leaseExpiresAt?: Date;
   activeKey?: string;
+  idempotencyKey?: string;
+  metadata?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
 }

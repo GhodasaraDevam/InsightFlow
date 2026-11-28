@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { User } from "../users/user.model.js";
+import { User, toSafeUser } from "../users/user.model.js";
 import { Session } from "../sessions/session.model.js";
 import { UserRole, AccountStatus } from "../users/user.constants.js";
 import { hashPassword, comparePassword } from "../../utils/password.util.js";
@@ -16,26 +16,9 @@ import type {
   RegisterResult,
   LoginResult,
   RefreshResult,
-  SafeUser,
 } from "./auth.types.js";
-import type { IUserDocument } from "../users/user.types.js";
 
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-
-const toSafeUser = (user: IUserDocument): SafeUser => {
-  return {
-    id: user._id.toString(),
-    fullName: user.fullName,
-    email: user.email,
-    role: user.role,
-    accountStatus: user.accountStatus,
-    isEmailVerified: user.isEmailVerified,
-    profilePicture: user.profilePicture,
-    preferences: user.preferences || {},
-    createdAt: user.createdAt,
-    lastLoginAt: user.lastLoginAt,
-  };
-};
 
 export class AuthService {
   /**

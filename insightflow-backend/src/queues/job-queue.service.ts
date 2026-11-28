@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { Types } from "mongoose";
+import mongoose, { Types } from "mongoose";
 import { ProcessingJob } from "../modules/processing-jobs/processing-job.model.js";
 import {
   JobStatus,
@@ -25,6 +25,9 @@ export interface EnqueueJobParams {
   documentId: string | Types.ObjectId;
   jobType?: JobType;
   maxAttempts?: number;
+  metadata?: Record<string, unknown>;
+  activeKeySuffix?: string;
+  idempotencyKey?: string;
 }
 
 export interface EnqueueJobResult {
@@ -49,6 +52,8 @@ export interface CompleteJobParams {
   leaseToken: string;
   progress?: number;
   documentStatus?: ProcessingStatus;
+  safetyMarginMs?: number;
+  leaseTtlMs?: number;
 }
 
 export interface FailJobParams {
@@ -58,6 +63,8 @@ export interface FailJobParams {
   isPermanent?: boolean;
   baseDelayMs?: number;
   maxDelayMs?: number;
+  safetyMarginMs?: number;
+  leaseTtlMs?: number;
 }
 
 export interface ReleaseStaleJobsOptions {
@@ -82,8 +89,23 @@ export class JobQueueService {
     const documentId = typeof params.documentId === "string" ? new Types.ObjectId(params.documentId) : params.documentId;
     const jobType = params.jobType ?? JobType.FULL_PROCESSING;
     const maxAttempts = params.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    const idempotencyKey = params.idempotencyKey;
 
-    const activeKey = `${documentId.toString()}:${jobType}`;
+    const activeKey = params.activeKeySuffix
+      ? `${documentId.toString()}:${jobType}:${params.activeKeySuffix}`
+      : `${documentId.toString()}:${jobType}`;
+
+    // 1. Permanent idempotency check: if an immutable idempotencyKey is provided,
+    // resolve any existing job across ALL lifecycle statuses (QUEUED, PROCESSING, COMPLETED, FAILED)
+    if (idempotencyKey) {
+      const existingByIdempotency = await ProcessingJob.findOne({
+        userId,
+        idempotencyKey,
+      });
+      if (existingByIdempotency) {
+        return { job: existingByIdempotency, isDuplicate: true };
+      }
+    }
 
     try {
       const job = await ProcessingJob.create({
@@ -95,16 +117,28 @@ export class JobQueueService {
         maxAttempts,
         progress: 0,
         activeKey,
+        idempotencyKey,
+        metadata: params.metadata,
       });
 
       return { job, isDuplicate: false };
     } catch (error) {
-      // Check for MongoDB duplicate key error code 11000 on activeKey
+      // Check for MongoDB duplicate key error code 11000 on either idempotencyKey or activeKey
       const isDuplicateKeyError =
         (error as { code?: number })?.code === 11000 ||
         (error as Error)?.message?.includes("E11000");
 
       if (isDuplicateKeyError) {
+        if (idempotencyKey) {
+          const existingByIdempotency = await ProcessingJob.findOne({
+            userId,
+            idempotencyKey,
+          });
+          if (existingByIdempotency) {
+            return { job: existingByIdempotency, isDuplicate: true };
+          }
+        }
+
         const existingJob = await ProcessingJob.findOne({ activeKey });
         if (existingJob) {
           return { job: existingJob, isDuplicate: true };
@@ -219,50 +253,69 @@ export class JobQueueService {
 
   /**
    * Completes a job successfully.
-   * - Must match jobId, current leaseToken, and status PROCESSING.
+   * - Must match jobId, current leaseToken, status PROCESSING, and valid lease (leaseExpiresAt > now + safetyMarginMs).
    * - A stale worker attempting to complete an expired/reclaimed job will match 0 documents.
+   * - Executes inside a multi-document transaction ensuring job completion and document update are atomically coupled.
    * - Clears lease fields and activeKey.
    */
   public async completeJob(params: CompleteJobParams): Promise<IProcessingJobDocument | null> {
     const now = new Date();
     const targetId = typeof params.jobId === "string" ? new Types.ObjectId(params.jobId) : params.jobId;
+    const defaultSafetyMarginMs = Math.min(5000, Math.floor((params.leaseTtlMs ?? env.WORKER_LEASE_TTL_MS) * 0.2));
+    const safetyMarginMs = params.safetyMarginMs ?? defaultSafetyMarginMs;
 
-    const completed = await ProcessingJob.findOneAndUpdate(
-      {
-        _id: targetId,
-        leaseToken: params.leaseToken,
-        status: JobStatus.PROCESSING,
-      },
-      {
-        $set: {
-          status: JobStatus.COMPLETED,
-          progress: params.progress ?? 100,
-          completedAt: now,
-        },
-        $unset: {
-          activeKey: 1,
-          lockedBy: 1,
-          leaseToken: 1,
-          lockedAt: 1,
-          leaseExpiresAt: 1,
-        },
-      },
-      { returnDocument: "after" }
-    );
+    let completed: IProcessingJobDocument | null = null;
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        completed = await ProcessingJob.findOneAndUpdate(
+          {
+            _id: targetId,
+            leaseToken: params.leaseToken,
+            status: JobStatus.PROCESSING,
+            leaseExpiresAt: { $gt: new Date(now.getTime() + safetyMarginMs) },
+          },
+          {
+            $set: {
+              status: JobStatus.COMPLETED,
+              progress: params.progress ?? 100,
+              completedAt: now,
+            },
+            $unset: {
+              activeKey: 1,
+              lockedBy: 1,
+              leaseToken: 1,
+              lockedAt: 1,
+              leaseExpiresAt: 1,
+            },
+          },
+          { session, returnDocument: "after" }
+        );
 
-    if (completed) {
-      const docStatus = params.documentStatus ?? ProcessingStatus.COMPLETED;
-      const updatePayload: Record<string, unknown> = {
-        processingStatus: docStatus,
-      };
-      if (docStatus === ProcessingStatus.COMPLETED) {
-        updatePayload.processingCompletedAt = now;
-      }
+        if (!completed) {
+          return;
+        }
 
-      await DocumentModel.updateOne(
-        { _id: completed.documentId },
-        { $set: updatePayload }
-      );
+        const docStatus = params.documentStatus ?? ProcessingStatus.COMPLETED;
+        const updatePayload: Record<string, unknown> = {
+          processingStatus: docStatus,
+        };
+        if (docStatus === ProcessingStatus.COMPLETED) {
+          updatePayload.processingCompletedAt = now;
+        }
+
+        // Guarded update: do not overwrite an already COMPLETED document status or its completion timestamp
+        await DocumentModel.updateOne(
+          {
+            _id: completed.documentId,
+            processingStatus: { $ne: ProcessingStatus.COMPLETED },
+          },
+          { $set: updatePayload },
+          { session }
+        );
+      });
+    } finally {
+      await session.endSession();
     }
 
     return completed;
@@ -270,108 +323,131 @@ export class JobQueueService {
 
   /**
    * Handles job failure with exponential backoff or terminal failure.
-   * - Conditioned on matching jobId, leaseToken, and status PROCESSING.
+   * - Conditioned on matching jobId, leaseToken, status PROCESSING, and valid lease (leaseExpiresAt > now + safetyMarginMs).
    * - Does NOT increment attempts (attempts was already incremented during claim).
    * - If failure is permanent OR attempts >= maxAttempts: marks FAILED and clears activeKey.
    * - If retryable: schedules nextRetryAt with exponential backoff and bounded additive jitter, returns status to QUEUED.
+   * - Executes inside a multi-document transaction to ensure job state and document state transition atomically.
    */
   public async failJob(params: FailJobParams): Promise<IProcessingJobDocument | null> {
     const now = new Date();
     const targetId = typeof params.jobId === "string" ? new Types.ObjectId(params.jobId) : params.jobId;
+    const defaultSafetyMarginMs = Math.min(5000, Math.floor((params.leaseTtlMs ?? env.WORKER_LEASE_TTL_MS) * 0.2));
+    const safetyMarginMs = params.safetyMarginMs ?? defaultSafetyMarginMs;
 
-    const job = await ProcessingJob.findOne({
-      _id: targetId,
-      leaseToken: params.leaseToken,
-      status: JobStatus.PROCESSING,
-    });
-
-    if (!job) {
-      return null; // Stale worker or lease token mismatch
-    }
-
-    const errorMessage =
-      typeof params.error === "string"
-        ? params.error
-        : params.error?.message || "Unknown error";
-
-    const isPermanent =
-      params.isPermanent === true ||
-      (params.error instanceof PermanentJobError) ||
-      (params.error as { isPermanent?: boolean })?.isPermanent === true;
-
-    const isExhausted = job.attempts >= job.maxAttempts;
-    const isTerminal = isPermanent || isExhausted;
-
-    if (isTerminal) {
-      const failed = await ProcessingJob.findOneAndUpdate(
-        {
+    let resultJob: IProcessingJobDocument | null = null;
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const job = await ProcessingJob.findOne({
           _id: targetId,
           leaseToken: params.leaseToken,
           status: JobStatus.PROCESSING,
-        },
-        {
-          $set: {
-            status: JobStatus.FAILED,
-            errorMessage,
-            completedAt: now,
-          },
-          $unset: {
-            activeKey: 1,
-            lockedBy: 1,
-            leaseToken: 1,
-            lockedAt: 1,
-            leaseExpiresAt: 1,
-          },
-        },
-        { returnDocument: "after" }
-      );
+          leaseExpiresAt: { $gt: new Date(now.getTime() + safetyMarginMs) },
+        }).session(session);
 
-      if (failed) {
-        await DocumentModel.updateOne(
-          { _id: failed.documentId },
+        if (!job) {
+          return; // Stale worker, expired lease, or reclaimed by another worker
+        }
+
+        const errorMessage =
+          typeof params.error === "string"
+            ? params.error
+            : params.error?.message || "Unknown error";
+
+        const isPermanent =
+          params.isPermanent === true ||
+          (params.error instanceof PermanentJobError) ||
+          (params.error as { isPermanent?: boolean })?.isPermanent === true;
+
+        const isExhausted = job.attempts >= job.maxAttempts;
+        const isTerminal = isPermanent || isExhausted;
+
+        if (isTerminal) {
+          const failed = await ProcessingJob.findOneAndUpdate(
+            {
+              _id: targetId,
+              leaseToken: params.leaseToken,
+              status: JobStatus.PROCESSING,
+              leaseExpiresAt: { $gt: new Date(now.getTime() + safetyMarginMs) },
+            },
+            {
+              $set: {
+                status: JobStatus.FAILED,
+                errorMessage,
+                completedAt: now,
+              },
+              $unset: {
+                activeKey: 1,
+                lockedBy: 1,
+                leaseToken: 1,
+                lockedAt: 1,
+                leaseExpiresAt: 1,
+              },
+            },
+            { session, returnDocument: "after" }
+          );
+
+          if (failed) {
+            // Only mark document as FAILED if it is not already COMPLETED
+            // (e.g. cutover already succeeded and activated generation)
+            await DocumentModel.updateOne(
+              {
+                _id: failed.documentId,
+                processingStatus: { $ne: ProcessingStatus.COMPLETED },
+              },
+              {
+                $set: {
+                  processingStatus: ProcessingStatus.FAILED,
+                  processingError: errorMessage,
+                },
+              },
+              { session }
+            );
+            resultJob = failed;
+          }
+
+          return;
+        }
+
+        // Retryable: compute exponential backoff with bounded additive jitter
+        const base = params.baseDelayMs ?? 1000;
+        const cap = params.maxDelayMs ?? 60000;
+        const expDelay = Math.min(cap, base * Math.pow(2, Math.max(0, job.attempts - 1)));
+        const jitter = Math.floor(Math.random() * (expDelay * 0.25));
+        const delayMs = expDelay + jitter;
+        const nextRetryAt = new Date(now.getTime() + delayMs);
+
+        const requeued = await ProcessingJob.findOneAndUpdate(
+          {
+            _id: targetId,
+            leaseToken: params.leaseToken,
+            status: JobStatus.PROCESSING,
+            leaseExpiresAt: { $gt: new Date(now.getTime() + safetyMarginMs) },
+          },
           {
             $set: {
-              processingStatus: ProcessingStatus.FAILED,
-              processingError: errorMessage,
+              status: JobStatus.QUEUED,
+              errorMessage: `Attempt ${job.attempts} failed: ${errorMessage}. Next retry at ${nextRetryAt.toISOString()}`,
+              nextRetryAt,
             },
-          }
+            $unset: {
+              lockedBy: 1,
+              leaseToken: 1,
+              lockedAt: 1,
+              leaseExpiresAt: 1,
+            },
+          },
+          { session, returnDocument: "after" }
         );
-      }
 
-      return failed;
+        resultJob = requeued;
+      });
+    } finally {
+      await session.endSession();
     }
 
-    // Retryable: compute exponential backoff with bounded additive jitter
-    const base = params.baseDelayMs ?? 1000;
-    const cap = params.maxDelayMs ?? 60000;
-    const expDelay = Math.min(cap, base * Math.pow(2, Math.max(0, job.attempts - 1)));
-    const jitter = Math.floor(Math.random() * (expDelay * 0.25));
-    const delayMs = expDelay + jitter;
-    const nextRetryAt = new Date(now.getTime() + delayMs);
-
-    const requeued = await ProcessingJob.findOneAndUpdate(
-      {
-        _id: targetId,
-        leaseToken: params.leaseToken,
-        status: JobStatus.PROCESSING,
-      },
-      {
-        $set: {
-          status: JobStatus.QUEUED,
-          errorMessage: `Attempt ${job.attempts} failed: ${errorMessage}. Next retry at ${nextRetryAt.toISOString()}`,
-          nextRetryAt,
-        },
-        $unset: {
-          lockedBy: 1,
-          leaseToken: 1,
-          lockedAt: 1,
-          leaseExpiresAt: 1,
-        },
-      },
-      { returnDocument: "after" }
-    );
-
-    return requeued;
+    return resultJob;
   }
 
   /**

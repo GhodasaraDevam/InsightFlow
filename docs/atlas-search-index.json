@@ -1,0 +1,29 @@
+{
+  "name": "search_index_document_chunks",
+  "database": "insightflow",
+  "collectionName": "document_chunks",
+  "mappings": {
+    "dynamic": false,
+    "fields": {
+      "content": {
+        "type": "string",
+        "analyzer": "lucene.standard",
+        "multi": {
+          "keyword": {
+            "type": "string",
+            "analyzer": "lucene.keyword"
+          }
+        }
+      },
+      "userId": {
+        "type": "objectId"
+      },
+      "documentId": {
+        "type": "objectId"
+      },
+      "generationId": {
+        "type": "token"
+      }
+    }
+  }
+}

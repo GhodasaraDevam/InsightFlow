@@ -19,6 +19,8 @@ npm-debug.log*
 
 # Local uploads and storage
 storage/
+!**/src/modules/storage/
+!**/src/modules/storage/**
 uploads/
 temp/
 

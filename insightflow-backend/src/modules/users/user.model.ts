@@ -1,6 +1,22 @@
 import mongoose, { Schema } from "mongoose";
 import type { IUserDocument } from "./user.types.js";
 import { USER_ROLES, ACCOUNT_STATUSES, UserRole, AccountStatus } from "./user.constants.js";
+import type { SafeUser } from "../auth/auth.types.js";
+
+export const toSafeUser = (user: IUserDocument): SafeUser => {
+  return {
+    id: user._id.toString(),
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role,
+    accountStatus: user.accountStatus,
+    isEmailVerified: user.isEmailVerified,
+    profilePicture: user.profilePicture,
+    preferences: user.preferences || {},
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt,
+  };
+};
 
 const userPreferencesSchema = new Schema(
   {

@@ -16,6 +16,7 @@ const documentMetadataSchema = new Schema(
     author: { type: String },
     subject: { type: String },
     language: { type: String },
+    lineageUnverified: { type: Boolean },
   },
   { _id: false, strict: false }
 );
@@ -110,6 +111,39 @@ const documentSchema = new Schema<IDocumentDocument>(
     },
     processingCompletedAt: {
       type: Date,
+      default: undefined,
+    },
+    activeChunkGenerationId: {
+      type: String,
+      trim: true,
+      default: undefined,
+    },
+    activeExtractionVersion: {
+      type: Number,
+      min: [1, "Active extraction version must be at least 1"],
+      default: undefined,
+    },
+    chunkCount: {
+      type: Number,
+      min: [0, "Chunk count cannot be negative"],
+      default: undefined,
+    },
+    embeddingStatus: {
+      type: String,
+      enum: {
+        values: ["pending", "processing", "completed", "failed"],
+        message: "Invalid embedding status: {VALUE}",
+      },
+      default: undefined,
+    },
+    activeEmbeddingGenerations: {
+      type: Map,
+      of: String,
+      default: undefined,
+    },
+    activeEmbeddingGenerationId: {
+      type: String,
+      trim: true,
       default: undefined,
     },
     metadata: {

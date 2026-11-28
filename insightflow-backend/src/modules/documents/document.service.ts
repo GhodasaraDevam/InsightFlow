@@ -1,12 +1,15 @@
 import crypto from "node:crypto";
+import type { Readable } from "node:stream";
 import { Types } from "mongoose";
 import { DocumentModel } from "./document.model.js";
 import { ProcessingStatus, StorageProvider } from "./document.constants.js";
 import type { IDocumentDocument } from "./document.types.js";
-import { ProcessingJob } from "../processing-jobs/processing-job.model.js";
-import { JobType, JobStatus, DEFAULT_MAX_ATTEMPTS } from "../processing-jobs/processing-job.constants.js";
+import { JobType, DEFAULT_MAX_ATTEMPTS } from "../processing-jobs/processing-job.constants.js";
 import { jobQueueService } from "../../queues/job-queue.service.js";
-import { cloudinaryService } from "../../services/cloudinary.service.js";
+import {
+  getConfiguredStorageProvider,
+  getStorageProvider,
+} from "../storage/storage.factory.js";
 import {
   validateDocumentFile,
   type ListDocumentsQuery,
@@ -68,10 +71,10 @@ export class DocumentService {
   /**
    * Uploads a document:
    * 1. Validates content and mime structure.
-   * 2. Uploads raw authenticated asset to Cloudinary.
-   * 3. Persists document metadata to MongoDB Atlas.
+   * 2. Stores file atomically with selected storage provider (Local or Cloudinary).
+   * 3. Persists document metadata to MongoDB.
    * 4. Enqueues a full_processing job.
-   * 5. Performs Cloudinary rollback if MongoDB persistence fails.
+   * 5. Performs storage rollback if MongoDB persistence fails.
    */
   public async uploadDocument(
     userId: string,
@@ -85,14 +88,19 @@ export class DocumentService {
       .update(validated.buffer)
       .digest("hex");
 
-    // Server-controlled unique public identifier
-    const uniqueId = crypto.randomUUID();
-    const serverPublicId = `${uniqueId}${validated.extension}`;
+    // Server-controlled unique document identifier
+    const docObjectId = new Types.ObjectId();
 
-    // 1. Upload to Cloudinary authenticated raw storage
-    const uploadResult = await cloudinaryService.uploadDocument(validated.buffer, {
-      publicId: serverPublicId,
-      filename: validated.originalName,
+    // 1. Store with configured storage provider
+    const storageProvider = getConfiguredStorageProvider();
+    const stored = await storageProvider.store(validated.buffer, {
+      userId,
+      documentId: docObjectId.toString(),
+      originalName: validated.originalName,
+      extension: validated.extension,
+      mimeType: validated.mimeType,
+      checksum,
+      expectedSize: validated.fileSize,
     });
 
     let documentDoc: IDocumentDocument;
@@ -100,47 +108,42 @@ export class DocumentService {
     // 2. Persist in MongoDB with safe rollback on failure
     try {
       documentDoc = await DocumentModel.create({
+        _id: docObjectId,
         userId: new Types.ObjectId(userId),
         originalName: validated.originalName,
         displayName: validated.displayName,
         mimeType: validated.mimeType,
         extension: validated.extension,
         fileSize: validated.fileSize,
-        storageProvider: StorageProvider.CLOUDINARY,
-        storageKey: uploadResult.publicId,
-        storagePath: uploadResult.secureUrl,
+        storageProvider: stored.storageProvider,
+        storageKey: stored.storageKey,
+        storagePath: stored.storagePath,
         checksum,
         processingStatus: ProcessingStatus.UPLOADED,
-        metadata: {
-          cloudinary: {
-            assetId: uploadResult.assetId,
-            publicId: uploadResult.publicId,
-            resourceType: uploadResult.resourceType,
-            deliveryType: uploadResult.deliveryType,
-            format: uploadResult.format,
-            bytes: uploadResult.bytes,
-            version: uploadResult.version,
-          },
-        },
+        metadata: stored.metadata || {},
       });
     } catch (persistenceError) {
       console.error(
-        "[DocumentService.uploadDocument] MongoDB persistence failed. Rolling back Cloudinary asset:",
+        "[DocumentService.uploadDocument] MongoDB persistence failed. Rolling back stored asset:",
         {
-          publicId: uploadResult.publicId,
+          storageKey: stored.storageKey,
+          storageProvider: stored.storageProvider,
           error: (persistenceError as Error)?.message,
         }
       );
 
       // Attempt cleanup
       try {
-        await cloudinaryService.deleteAsset(uploadResult.publicId);
+        await storageProvider.delete(stored.storageKey, {
+          userId,
+          documentId: docObjectId.toString(),
+        });
       } catch (cleanupError) {
         console.error(
-          "[CRITICAL RECONCILIATION ERROR] Failed to delete orphaned Cloudinary asset during rollback:",
+          "[CRITICAL RECONCILIATION ERROR] Failed to delete orphaned asset during rollback:",
           {
-            publicId: uploadResult.publicId,
-            assetId: uploadResult.assetId,
+            storageKey: stored.storageKey,
+            storageProvider: stored.storageProvider,
             error: (cleanupError as Error)?.message,
           }
         );
@@ -156,6 +159,7 @@ export class DocumentService {
         documentId: documentDoc._id,
         jobType: JobType.FULL_PROCESSING,
         maxAttempts: DEFAULT_MAX_ATTEMPTS,
+        metadata: { autoEnqueueEmbedding: true },
       });
 
       // Update processing status to QUEUED
@@ -245,12 +249,28 @@ export class DocumentService {
   }
 
   /**
-   * Generates a short-lived authorized signed download URL for an owned document.
+   * Resolves a download reference or stream for an owned document:
+   * - Cloudinary: returns signed temporary URL.
+   * - Local: returns readable stream for direct streaming download.
    */
-  public async generateDownloadUrl(
+  public async getDownload(
     userId: string,
     documentId: string
-  ): Promise<{ downloadUrl: string; expiresAt: Date; expiresInSeconds: number }> {
+  ): Promise<
+    | {
+        type: "url";
+        downloadUrl: string;
+        expiresAt: Date;
+        expiresInSeconds: number;
+      }
+    | {
+        type: "stream";
+        stream: Readable;
+        mimeType: string;
+        originalName: string;
+        fileSize: number;
+      }
+  > {
     if (!isValidObjectId(documentId)) {
       throw new AppError("Invalid document ID format", 400);
     }
@@ -269,14 +289,66 @@ export class DocumentService {
       throw new AppError("Document storage reference is missing", 404);
     }
 
-    const format = document.extension.replace(/^\./, "");
-    return cloudinaryService.generateDownloadUrl(document.storageKey, format);
+    const provider = getStorageProvider(document.storageProvider);
+
+    if (document.storageProvider === StorageProvider.CLOUDINARY) {
+      const format = document.extension.replace(/^\./, "");
+      const ref = await provider.getDownloadReference(document.storageKey, {
+        userId,
+        documentId,
+        format,
+      });
+
+      return {
+        type: "url",
+        downloadUrl: ref.downloadUrl!,
+        expiresAt: ref.expiresAt!,
+        expiresInSeconds: ref.expiresInSeconds!,
+      };
+    }
+
+    // Local storage direct stream
+    const { stream, size } = await provider.getDownloadStream(document.storageKey, {
+      userId,
+      documentId,
+    });
+
+    return {
+      type: "stream",
+      stream,
+      mimeType: document.mimeType,
+      originalName: document.originalName,
+      fileSize: size || document.fileSize,
+    };
+  }
+
+  /**
+   * Generates a short-lived authorized signed download URL for an owned document.
+   * Kept for backwards compatibility with Cloudinary contracts.
+   */
+  public async generateDownloadUrl(
+    userId: string,
+    documentId: string
+  ): Promise<{ downloadUrl: string; expiresAt: Date; expiresInSeconds: number }> {
+    const download = await this.getDownload(userId, documentId);
+    if (download.type === "url") {
+      return {
+        downloadUrl: download.downloadUrl,
+        expiresAt: download.expiresAt,
+        expiresInSeconds: download.expiresInSeconds,
+      };
+    }
+
+    throw new AppError(
+      "Direct download URLs are not supported for local storage provider. Use direct stream download.",
+      400
+    );
   }
 
   /**
    * Deletes a document:
    * 1. Confirms ownership and active state.
-   * 2. Destroys the asset in Cloudinary.
+   * 2. Destroys the asset with the document's selected storage provider.
    * 3. Soft-deletes document in MongoDB.
    */
   public async deleteDocument(
@@ -296,8 +368,12 @@ export class DocumentService {
       throw new AppError("Document not found", 404);
     }
 
-    // 1. Delete asset from Cloudinary
-    await cloudinaryService.deleteAsset(document.storageKey);
+    // 1. Delete asset from the document's selected storage provider
+    const provider = getStorageProvider(document.storageProvider);
+    await provider.delete(document.storageKey, {
+      userId: document.userId.toString(),
+      documentId: document._id.toString(),
+    });
 
     // 2. Soft delete in MongoDB
     document.isDeleted = true;

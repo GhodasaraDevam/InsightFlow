@@ -1,25 +1,9 @@
-import { User } from "./user.model.js";
+import { User, toSafeUser } from "./user.model.js";
 import { Session } from "../sessions/session.model.js";
 import { hashPassword, comparePassword } from "../../utils/password.util.js";
 import { AppError } from "../../utils/app-error.util.js";
 import type { UpdateProfileSchema, ChangePasswordSchema } from "./user.validator.js";
 import type { SafeUser } from "../auth/auth.types.js";
-import type { IUserDocument } from "./user.types.js";
-
-const toSafeUser = (user: IUserDocument): SafeUser => {
-  return {
-    id: user._id.toString(),
-    fullName: user.fullName,
-    email: user.email,
-    role: user.role,
-    accountStatus: user.accountStatus,
-    isEmailVerified: user.isEmailVerified,
-    profilePicture: user.profilePicture,
-    preferences: user.preferences || {},
-    createdAt: user.createdAt,
-    lastLoginAt: user.lastLoginAt,
-  };
-};
 
 export class UserService {
   /**

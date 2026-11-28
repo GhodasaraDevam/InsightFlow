@@ -18,7 +18,9 @@ coverage/
 npm-debug.log*
 
 # Local document storage
-storage/
+/storage/
+!src/modules/storage/
+!src/modules/storage/**
 
 # Operating system
 .DS_Store

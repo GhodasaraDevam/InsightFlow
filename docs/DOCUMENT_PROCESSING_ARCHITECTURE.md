@@ -307,4 +307,309 @@ In Phase 4.2, `full_processing` jobs only perform extraction. Marking the docume
 | `StorageNetworkError` | Retryable | Requeued with Bounded Additive Jitter Backoff | In progress (`extracting`/`queued`) |
 | `DownloadTimeoutError` | Retryable | Requeued with Bounded Additive Jitter Backoff | In progress (`extracting`/`queued`) |
 
+---
+
+## 7. Document Chunking Engine Architecture (Phase 4.3.2)
+
+```mermaid
+flowchart TD
+    Pages[ExtractedPageInput Array] --> Normalizer[Text Normalizer: CRLF, Whitespace, Blank Lines]
+    Normalizer --> Splitter[Semantic Splitter: Paragraphs -> Sentences -> Words -> Graphemes]
+    Splitter --> Units[SemanticUnit Array: pageNumber, startOffset, endOffset, codePointCount]
+    Units --> Chunker[Chunk Window Assembly: targetSizeChars & maxSizeChars Hard Ceiling]
+    Chunker --> Overlap[Overlap Calculation: overlapChars with Forward Progress Invariant]
+    Overlap --> TailMerge[Final Undersized Merge: minSizeChars]
+    TailMerge --> Chunks[ChunkOutput Array: Generation Lineage & Multi-Page Spans]
+```
+
+### 7.1 Splitting Hierarchy & Semantic Boundary Precedence
+Text chunking prioritizes natural linguistic boundaries to preserve conversational readability and retrieval fidelity:
+1. **Paragraphs**: Split on double newlines (`\n\n`). If a paragraph's code point count $\le$ `targetSizeChars`, it forms an atomic unit.
+2. **Sentences**: If a paragraph exceeds `targetSizeChars`, it is decomposed into sentences using `Intl.Segmenter(undefined, { granularity: "sentence" })` honoring multilingual punctuation (including Asian `。`, Hindi `।`, Spanish `¿`/`¡`, and Arabic `؟`).
+3. **Words**: If an individual sentence exceeds `targetSizeChars`, it is segmented into words via `Intl.Segmenter(undefined, { granularity: "word" })`, grouping words up to `targetSizeChars`.
+4. **Grapheme Clusters**: If a single token (e.g. continuous URL, base64 data) exceeds `targetSizeChars`, it is split at grapheme boundaries via `Intl.Segmenter(undefined, { granularity: "grapheme" })`.
+5. **Pathological Slicing**: If an individual grapheme cluster exceeds `maxSizeChars` (e.g., Zalgo text with 2,500 combining marks), it is sliced strictly at `maxSizeChars` code points via `sliceByCodePoints`, preventing memory exhaustion or unhandled exceptions.
+
+### 7.2 Unicode Code-Point Metrics, Offsets & Grapheme Clusters
+- **Character Counts**: All text sizes and persisted `characterCount` values are calculated using Unicode code points (`for (const _ of text) count++` or `Array.from(text).length`), rather than raw JavaScript UTF-16 code units (`string.length`). Multi-byte surrogate pairs (e.g. emojis `🚀`, `👨‍👩‍👧‍👦`) are treated as individual characters.
+- **Normalized Offset Exactness**: For any single-page span `[startOffset, endOffset)`, `sliceByCodePoints(normalizedPageText, startOffset, endOffset)` is guaranteed to strictly match `chunk.text`.
+- **Raw Source Offset Mapping**: Chunks and `pageSpans` include `originalStartOffset` and `originalEndOffset` tracking an explicit 1-to-1 code-point map (`normToOrigMap`) back to the raw unnormalized page text in `DocumentExtraction.pages[].text`. Slicing unnormalized page text at `[originalStartOffset, originalEndOffset)` reproduces the exact source span before whitespace normalization.
+
+### 7.3 Overlap & Forward Progress Invariants
+- **Context Overlap**: Successive chunks incorporate a trailing context window of up to `overlapChars` code points from the preceding chunk.
+- **Exact Suffix/Prefix Alignment**: Overlap between consecutive chunks is contiguous and exact: `chunk[i-1].text.endsWith(overlap)` and `chunk[i].text.startsWith(overlap)`.
+- **Forward Progress Guarantee**: The starting unit index $j$ for chunk $N+1$ is strictly greater than the starting unit index $k$ of chunk $N$ ($j > k$). Every chunk advances at least one semantic unit, mathematically preventing infinite loops.
+
+### 7.4 Final Undersized Chunk Merging & Generator Contract
+- If the final trailing chunk has `characterCount < minSizeChars`:
+  - It is merged into the preceding chunk if the combined size $\le$ `maxSizeChars`.
+  - If the document contains only one chunk or if merging would violate `maxSizeChars`, the chunk is preserved as its own standalone chunk. No content is ever discarded.
+- **Generator Contract**: `generateChunks()` evaluates `chunkDocument()` in full before yielding. This is required because final undersized chunk merging (`minSizeChars`) necessitates inspecting the last chunk to decide whether to merge it into the preceding chunk.
+
+### 7.5 Page Lineage
+- Each chunk preserves original page numbering: `pageStart` and `pageEnd`.
+- When a chunk spans multiple pages, `metadata.pageSpans` records the exact `[startOffset, endOffset)` and `[originalStartOffset, originalEndOffset)` for each constituent page.
+
+---
+
+## 8. Worker Integration & End-to-End Document Processing Architecture (Phase 4.3.4)
+
+Milestone 4.3.4 concludes the document processing pipeline by integrating the background job queue, text extraction service, bounded document chunking engine, and generation-based chunk persistence service into the autonomous `DocumentWorker` daemon.
+
+```mermaid
+flowchart TD
+    subgraph JobAcquisition["1. Job Acquisition & Fencing"]
+        Claim[DocumentWorker Poll: claimNextJob] --> CheckLease[Validate Lease Token & Document Ownership]
+        CheckLease --> InitProgress[Initialize Progress: 5% - CLAIMED]
+    end
+
+    subgraph ExtractionStage["2. Deterministic Extraction Lineage"]
+        InitProgress --> CheckExistingExt{Existing Extraction for Job?}
+        CheckExistingExt -->|Found: DocumentExtraction(documentId, jobId)| ReuseExt[Reuse Resolved Extraction Record]
+        CheckExistingExt -->|Not Found| RunExtraction[documentExtractionService.extractDocument]
+        RunExtraction --> SaveExt[Persist DocumentExtraction Record]
+        SaveExt --> SetExtractProgress[Progress: 35% - EXTRACTION_COMPLETED]
+        ReuseExt --> SetExtractProgress
+    end
+
+    subgraph FastRecovery["3. Exact-Generation Cutover Fast-Path"]
+        SetExtractProgress --> CheckCompletedGen{checkAlreadyCompletedGeneration?}
+        CheckCompletedGen -->|Verified 9-Point Active Lineage| FastComplete[Skip Redundant Generation & Cutover]
+    end
+
+    subgraph ChunkingStage["4. In-Memory Bounded Chunking"]
+        CheckCompletedGen -->|No Active Generation| SetChunkProgress[Progress: 40% - CHUNKING_STARTED]
+        SetChunkProgress --> NormPages[Prepare & Normalize Extracted Pages]
+        NormPages --> ChunkDoc[chunkDocument: Paragraphs -> Sentences -> Words -> Graphemes]
+        ChunkDoc --> SetGenCompleteProgress[Progress: 55% - CHUNK_GENERATION_COMPLETED]
+    end
+
+    subgraph PersistenceStage["5. Fenced Staging & Batch Persistence"]
+        SetGenCompleteProgress --> CreateStaging[createStagingGeneration: Status STAGING]
+        CreateStaging --> BatchLoop[persistChunksInBatches: 250 chunks/batch with Heartbeat Renewal]
+        BatchLoop --> VerifyPayload[Authoritative SHA-256 Payload Hash Verification]
+        VerifyPayload --> UpdateBatchProgress[Progress: 55% to 80% - CHUNK_BATCH_PERSISTED]
+    end
+
+    subgraph CutoverStage["6. Authoritative Atomic Cutover"]
+        UpdateBatchProgress --> ExecCutover[executeCutover: Preflight Fencing + In-Tx Count Check + Doc CAS]
+        ExecCutover --> MarkDocCompleted[Update Document: status COMPLETED, chunkCount, activeChunkGenerationId]
+        FastComplete --> MarkDocCompleted
+        MarkDocCompleted --> CompleteJob[jobQueueService.completeJob with leaseToken: 100%]
+    end
+```
+
+### 8.1 End-to-End Processing Pipeline Lifecycle
+1. **Job Acquisition & Preflight Fencing**:
+   - `DocumentWorker` polls `jobQueueService.claimNextJob(workerId)`.
+   - On claiming, preflight validation confirms the target `Document` exists, matches the job's `tenantId`, and that the job's `leaseToken` and `leaseExpiresAt` are authoritatively valid.
+   - Initial progress is reported at 5% (`CLAIMED`).
+2. **Deterministic Extraction Resolution & Lineage Pinning**:
+   - For `FULL_PROCESSING` and `TEXT_EXTRACTION` jobs, the worker checks if a valid extraction record already exists for `{ documentId, jobId }`.
+   - Supported extraction formats are strictly PDF (`application/pdf`) and DOCX (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`). Unsupported formats (such as raw text, Markdown, JSON, CSV) are rejected safely by `ExtractorFactory` with `UnsupportedFormatError`.
+   - If present (from an interrupted prior attempt or previous step), it reuses the extraction record without re-downloading or re-parsing the file.
+   - If missing, `documentExtractionService.extractDocument()` runs and persists the extraction.
+   - Progress advances to 35% (`EXTRACTION_COMPLETED`). Document processing status transitions to `extracting`.
+3. **Deterministic In-Memory Bounded Chunking**:
+   - Extracted pages are normalized and partitioned into bounded semantic chunks via `chunkDocument()`.
+   - Generates pure chunker output in memory with zero database side-effects to derive the authoritative `expectedChunkCount` (`rawChunks.length`).
+   - If total chunks exceed `MAX_CHUNKS_PER_DOCUMENT` (10,000) or validation fails, a permanent `ChunkingValidationError` is thrown, halting retry loops immediately.
+4. **Exact-Generation Recovery Fast-Path**:
+   - The worker executes `chunkPersistenceService.checkAlreadyCompletedGeneration({ job, expectedChunkCount: rawChunks.length, targetExtractionVersion, targetExtractionId })`.
+   - If an unacknowledged cutover previously committed before a worker crash or ambiguous timeout, the 9-point verification succeeds. It independently verifies the document active pointer, generation `jobId`, `extractionId`, `extractionVersion`, expected chunk count, and database scalar parity (`countDocuments`). The worker skips duplicate chunk generation, avoids duplicate persistence, marks the document completed, and completes the job immediately at 100%.
+5. **Staging Generation Creation & Resumption**:
+   - `chunkPersistenceService.createStagingGeneration()` creates or recovers a `STAGING` generation pinned to `{ documentId, jobId, extractionId, extractionVersion }` with `expectedChunkCount`.
+   - If a staging generation already exists for this exact job and extraction lineage, it is safely resumed.
+6. **Lease-Fenced Batch Persistence**:
+   - Chunks are persisted in batches (default: 250 chunks/batch) via `chunkPersistenceService.persistChunkBatch()`.
+   - Each batch executes inside a multi-document ACID transaction that conditionally writes and fences `ProcessingJob` matching `{ _id: jobId, leaseToken, status: PROCESSING, leaseExpiresAt: { $gt: txNow + safetyMarginMs } }`.
+   - Each batch persists with SHA-256 payload hashing (`payloadHash`). Existing chunks with identical hashes are skipped idempotently; conflicting hashes trigger a permanent `PayloadHashMismatchError`.
+   - The transaction verifies that execution did not encroach on the safety margin before commit.
+   - Monotonic progress scales truthfully from 55% to 80% as chunk batches persist.
+7. **Authoritative Atomic Cutover**:
+   - `chunkPersistenceService.executeCutover()` executes inside a MongoDB multi-document ACID transaction:
+     - Transactionally fences and extends the worker lease on `ProcessingJob` with `{ _id: jobId, leaseToken, status: PROCESSING, leaseExpiresAt: { $gt: txNow + safetyMarginMs } }`.
+     - In-transaction scalar count validation verifies `countDocuments` strictly matches `expectedChunkCount`.
+     - Supersedes any prior active generation (`status: "superseded"`), freeing the partial unique index slot.
+     - Promotes the staging generation to `status: "active"`.
+     - Executes a Compare-And-Swap (CAS) update on the parent `DocumentModel`, updating `activeChunkGenerationId`, `activeExtractionVersion`, and `chunkCount`.
+   - Progress reaches 90% (`GENERATION_CUTOVER`).
+8. **Document & Job Completion**:
+   - Document status is updated to `completed` with `completedAt = now` and progress 100%.
+   - `jobQueueService.completeJob(jobId, workerId, leaseToken, { progress: 100 })` is invoked with lease fencing.
+   - The background heartbeat loop terminates cleanly.
+
+---
+
+### 8.2 Document and Job State Machine Transitions
+
+| Pipeline Stage | Job Status | Job Progress | Document Processing Status | Active Generation State |
+| :--- | :--- | :--- | :--- | :--- |
+| **Enqueued** | `queued` | 0% | `queued` | None (0 active) |
+| **Claimed** | `processing` | 5% | `processing` / `extracting` | None (0 active) |
+| **Extraction Running** | `processing` | 20% | `extracting` | None (0 active) |
+| **Extraction Completed** | `processing` | 35% | `extracting` / `chunking` | None (0 active) |
+| **Chunking Started** | `processing` | 40% | `chunking` | None (0 active) |
+| **Chunking Generated** | `processing` | 55% | `chunking` | None (0 active) |
+| **Batches Persisting** | `processing` | 55% – 80% | `chunking` | `STAGING` (0 active) |
+| **Cutover Executed** | `processing` | 90% | `chunking` | `ACTIVE` (1 active) |
+| **Fully Completed** | `completed` | 100% | `completed` | `ACTIVE` (1 active) |
+| **Retryable Failure** | `queued` | Retained (Monotonic) | Prior Valid Status | `STAGING` (Unchanged) |
+| **Permanent Failure** | `failed` | Failure Progress | `failed` | `STAGING` / `FAILED` |
+
+#### State Invariants:
+1. **Monotonic Progress Guarantee**: Job progress never decrements across retries or intermediate stages.
+2. **Truthful Document Status**: A document is never marked `completed` unless generation cutover has succeeded and `document.activeChunkGenerationId` matches the active generation.
+3. **At Most One Active Generation**: The partial unique index `{ documentId: 1, status: 1 }` with `{ status: "active" }` enforces that a document has **at most one** active generation (0 or 1, never 2 or more). Before cutover, a document has 0 active generations. During cutover, any existing active generation is transitioned to `SUPERSEDED` before the new generation is promoted to `ACTIVE`.
+
+---
+
+### 8.3 Authoritative Lease Fencing, Completion & Failure Fencing
+
+Every state-mutating operation verifies lease ownership and validity:
+- **Token Propagation**: The unique `leaseToken` generated during `claimNextJob` is passed down to `documentProcessingJobHandler`, `renewLease`, `persistChunkBatch`, `executeCutover`, `completeJob`, and `failJob`.
+- **In-Transaction Conditional Fencing**: `persistChunksInBatches`, `executeCutover`, `completeJob`, and `failJob` execute conditional writes on `ProcessingJob` inside multi-document ACID transactions:
+  ```ts
+  {
+    _id: jobObjectId,
+    leaseToken: params.leaseToken,
+    status: JobStatus.PROCESSING,
+    leaseExpiresAt: { $gt: new Date(txNow.getTime() + safetyMarginMs) }
+  }
+  ```
+- **Post-Execution Pre-Commit Safety Check**: Both batch persistence and cutover verify that remaining lease time exceeds `safetyMarginMs` before committing the session.
+- **Enforced Lease Expiry in `completeJob`**: `completeJob` executes within an ACID transaction requiring an unexpired lease `{ leaseExpiresAt: { $gt: now + safetyMarginMs } }` in addition to exact `jobId`, `leaseToken`, and `status: PROCESSING`. An expired worker is rejected even with matching `leaseToken`. If the conditional write fails, 0 updates commit and the document status is never modified separately.
+- **Atomic, Lease-Fenced `failJob`**: `failJob` runs within an ACID transaction verifying the exact `jobId`, `leaseToken`, `status: PROCESSING`, and valid unexpired lease. If the worker lost its lease or expired, `findOneAndUpdate` returns `null` and 0 job or document mutations occur.
+- **Post-Cutover Document Failure Protection**: Document status transition inside `failJob` uses the condition `{ _id: failed.documentId, processingStatus: { $ne: ProcessingStatus.COMPLETED } }`. If cutover has already committed the document as `COMPLETED`, a subsequent failure in the worker attempt cannot demote or overwrite the document status to `FAILED`.
+
+---
+
+### 8.4 Deep Content Exact-Generation Recovery Verification
+
+In `checkAlreadyCompletedGeneration`, recovery verification goes beyond count and lineage checks to verify exact chunk content and metadata fidelity:
+1. **Lineage Checks**: Asserts matching `documentId`, `activeGenerationId`, `tenantId`, `jobId`, and `extractionId`.
+2. **Count Reconciliation**: Verifies that `stagedChunkCount === expectedChunkCount === DocumentChunk.countDocuments()`.
+3. **Cursor-Streamed Content & Metadata Verification**:
+   - Streams all persisted chunks sorted by `chunkIndex: 1`.
+   - Verifies sequential `chunkIndex` (0 to $N-1$).
+   - Recomputes the canonical SHA-256 payload hash of the persisted chunk (`computeChunkPayloadHash`) and verifies it matches `chunk.metadata.payloadHash`.
+   - When regenerated expected chunks (`expectedChunks`) are provided, derives the canonical payload hash for the expected chunk and asserts that `persistedHash === expectedHash`.
+   - Rejects recovery if any chunk content, text, offsets (`originalStartOffset`, `originalEndOffset`), page spans, section/heading metadata, or extraction lineage differ.
+
+---
+
+### 8.5 Crash Recovery & Idempotency Matrix (Scenarios A through H)
+
+| Scenario | Crash Point | State at Recovery | Recovery Mechanism & Invariants |
+| :--- | :--- | :--- | :--- |
+| **Scenario A** | Crash before extraction starts | Job `processing`, expired lease; no extraction record. | Reclaimed by sweeper; retried worker starts extraction cleanly. No partial generation created. |
+| **Scenario B** | Crash after extraction completes | Extraction record exists; no chunks or staging generation. | Retried worker resolves existing extraction via `{ documentId, jobId }`. Reuses extraction without duplicate storage fetch/parse. |
+| **Scenario C** | Crash during in-memory chunking | Extraction exists; no staging generation. | Retried worker safely re-runs deterministic chunking. Memory discarded cleanly on crash. |
+| **Scenario D** | Crash after some batches persist | Staging generation exists; subset of chunks in DB. | Retried worker loads existing staging generation. Idempotent batch persistence skips existing identical chunks via SHA-256 payload matching without inflating `stagedChunkCount`. |
+| **Scenario E** | Crash after all batches persist, before cutover | All chunks in DB; generation remains `STAGING`; document pointer untouched. | Retried worker verifies existing staging generation and chunk counts. Proceeds directly to cutover without duplicate persistence. |
+| **Scenario F** | Cutover committed in DB, worker crashes before `completeJob` | Generation is `ACTIVE`; document points to generation; job still `processing`. | `checkAlreadyCompletedGeneration` validates lineage, counts, and deep chunk payload hashes. Bypasses generation creation and cutover, marks document completed, and calls `completeJob` at 100%. |
+| **Scenario G** | Worker lease expires (heartbeat stalled, reclaimed by Worker B) | Worker A holds stale `leaseToken`; Worker B claims job with new `leaseToken`. | Worker A's next batch or cutover attempt throws `LeaseFencingError`. Worker B resumes and safely completes the job. |
+| **Scenario H** | Permanent processing failure (e.g. `ChunkingValidationError`, hash mismatch) | Corrupted data or invalid input. | Tagged with `isPermanent = true`. Job marked `failed` immediately without retrying; document status set to `failed`. Existing active generation (if any) is preserved untouched. |
+
+---
+
+### 8.6 Transition to Phase 4.4
+
+Phase 4.3 concludes with active chunk generations stored in `chunk_generations` and `document_chunks`. Phase 4.4 builds upon this by taking active chunk generations and generating vector embeddings.
+
+---
+
+## 9. Vector Embedding Pipeline & Storage Architecture (Phase 4.4)
+
+Milestone 4.4 completes the embedding foundation by establishing an autonomous, versioned, retry-safe embedding pipeline.
+
+### 9.1 Embedding Lifecycle & Data Models
+- **`EmbeddingGeneration` (`embedding_generations`)**: Explicit generation record pinned to `{ documentId, chunkGenerationId, embeddingProfileId }`.
+  - Lifecycle: `STAGING` -> `ACTIVE` -> `SUPERSEDED` / `FAILED` / `ABANDONED`.
+  - Partial unique index: `{ documentId: 1, embeddingProfileId: 1, status: 1 }` with `{ status: "active" }` enforces at most one active generation per document and profile.
+- **`DocumentEmbedding` (`document_embeddings`)**: Dedicated vector collection holding dense float arrays, preventing chunk collection bloat.
+  - Unique compound index: `{ documentId: 1, embeddingGenerationId: 1, chunkIndex: 1 }`.
+  - Multi-tenancy index: `{ userId: 1, documentId: 1 }`.
+
+### 9.2 Embedding Profile & Identity
+Canonical identity string: `provider:model:dimensions:version` (e.g. `openai:text-embedding-3-small:1536:v1`).
+- Guarantees that vector search spaces are mathematically isolated.
+- Enables multiple embedding profiles to coexist for the same document without collisions.
+
+### 9.3 Provider Architecture
+- Decoupled `IEmbeddingProvider` contract.
+- `OpenAIEmbeddingProvider` using official SDK (`text-embedding-3-small`, 1536 dims).
+- `MockEmbeddingProvider` for deterministic, zero-cost, network-free automated tests.
+- Comprehensive retry classification: HTTP 429 (`isRetryable: true`), 5xx/transient (`isRetryable: true`), 4xx/auth (`isPermanent: true`).
+
+### 9.4 Crash Recovery Matrix (Scenarios A through K)
+Covers all recovery scenarios from pre-request crashes, in-batch transactional rollback, lease expiration, active generation changes, to multi-profile co-existence and rate-limit recovery. Detailed in `docs/EMBEDDING_ARCHITECTURE.md`.
+
+---
+
+## 10. Semantic Vector Search & Traceable Retrieval (Phase 4.5)
+
+Phase 4.5 establishes the semantic vector search and traceable document chunk retrieval pipeline:
+- Active generation resolver (`active-generation-resolver.service.ts`): resolves current active embedding generation per document, enforces tenant isolation, soft-delete filtering, and 1536-dim profile compatibility.
+- Query embedding service (`query-embedding.service.ts`): canonical whitespace trimming, query length bounding, token estimation, and profile-based vector generation (query vectors are never stored in the database).
+- Atlas Vector Search pipeline (`vector-search.service.ts`): `$vectorSearch` with mandatory pre-filtering (`userId`, `embeddingProfileId`, `embeddingGenerationId`), score projection, and secure joins to `document_chunks` and `documents`.
+- Retrieval service (`retrieval.service.ts`): orchestrates end-to-end retrieval with deterministic tie-breaking (`score desc, documentId asc, chunkIndex asc, chunkId asc`), sanitizing internal vectors, hashes, and storage paths.
+- Endpoint: `POST /api/v1/search/semantic`.
+
+---
+
+## 11. RAG Context Assembly & Grounded Answer Generation (Phase 4.6)
+
+Phase 4.6 completes the end-to-end RAG answer generation pipeline:
+
+### 11.1 Pipeline Flow
+Authenticated user
+-> Question validation & bounding
+-> Query embedding & profile resolution
+-> Existing Phase 4.5 semantic retrieval
+-> Early Insufficient-Evidence Gate (if 0 chunks or all < minScore)
+-> Context assembly & budget enforcement
+-> LLM provider execution (structured JSON output)
+-> Strict citation validation against context source registry
+-> Grounded answer API response
+
+### 11.2 LLM Provider Abstraction
+- Clean separation from embedding provider contracts (`ILLMProvider`).
+- Providers:
+  1. `OpenAILLMProvider`: Official OpenAI SDK (`openai: ^7.56.0`), calling `chat.completions.create` with `response_format: { type: "json_object" }`, zero temperature for strict determinism, and robust status normalization (`LLMRateLimitError`, `LLMTransientError`, `LLMTimeoutError`, `LLMConfigurationError`, `LLMOutputValidationError`).
+  2. `MockLLMProvider`: Deterministic, zero-cost, network-free mock provider supporting custom answer scenarios, simulated provider errors, and dynamic grounded responses.
+- `LLMProviderFactory`: Dependency injection and provider resolution.
+
+### 11.3 Context Assembly Service (`context-assembly.service.ts`)
+- Preserves relevance ranking from Phase 4.5 retrieval.
+- Exact deduplication of chunk IDs and identical content.
+- Enforces strict limits: `RAG_MAX_CONTEXT_CHUNKS` (default 10) and `RAG_MAX_CONTEXT_TOKENS` (default 3000 tokens).
+- Conservative token estimator: `Math.ceil(text.length / 3.5)`.
+- Sequential stable source identifiers: `[S1]`, `[S2]`, `[S3]`...
+- Clear delimiter boundaries per source (`--- BEGIN SOURCE [S1] ---` ... `--- END SOURCE [S1] ---`) protecting against prompt injection embedded in untrusted document text.
+
+### 11.4 Grounding, Citation Validation & Insufficient Evidence
+- Grounding: System instructions separate trusted instructions from untrusted document context, enforcing that answers cite only supplied sources and never extrapolate.
+- Citation Validation: Every citation in the model output must reference a valid source ID present in the context `sourceRegistry`. Unknown or fabricated citations are strictly rejected with HTTP 422 (`CitationValidationError`).
+- Verified Citation Metadata: Returned citations contain only verified metadata (`sourceId`, `documentId`, `documentName`, `chunkId`, `pageStart`, `pageEnd`, `section`, `heading`, `snippet`). No raw vectors, hashes, storage paths, signed URLs, credentials, or private model keys are exposed.
+- Insufficient Evidence: If 0 chunks are retrieved or all fall below `minScore`, the LLM is never called; an honest insufficient evidence response is returned immediately.
+
+### 11.5 API Endpoint
+- Route: `POST /api/v1/answers`
+- Input: `{ query, documentIds?, topK?, minScore?, profileId? }`
+- Output: `{ success: true, message: "...", data: { answer, insufficientEvidence, citations, retrieval: { retrievedChunks, usedChunks } } }`
+
+---
+
+## 12. Deferred Capabilities (Future Phases)
+
+The following capabilities are deliberately out of scope for Phase 4.6 and deferred to future milestones:
+- Multi-turn conversational memory and chat history persistence (`conversations`, `messages`).
+- Streaming token responses (Server-Sent Events / WebSockets).
+- Optical Character Recognition (OCR) for scanned PDFs and images.
+- BM25 keyword search and hybrid sparse-dense reciprocal rank fusion (RRF).
+- Cross-encoder reranking.
+- Agentic document operations and external web retrieval.
+- Live Atlas Vector Search index provisioning in production cluster.
+
 

@@ -17,6 +17,7 @@ export interface DocumentMetadata {
   subject?: string;
   language?: string;
   cloudinary?: CloudinaryAssetMetadata;
+  lineageUnverified?: boolean;
   [key: string]: unknown;
 }
 
@@ -38,6 +39,12 @@ export interface IDocument {
   processingStatus: ProcessingStatus;
   processingError?: string;
   processingCompletedAt?: Date;
+  activeChunkGenerationId?: string;
+  activeExtractionVersion?: number;
+  chunkCount?: number;
+  embeddingStatus?: "pending" | "processing" | "completed" | "failed";
+  activeEmbeddingGenerations?: Record<string, string>;
+  activeEmbeddingGenerationId?: string;
   metadata: DocumentMetadata;
   isDeleted: boolean;
   deletedAt?: Date;

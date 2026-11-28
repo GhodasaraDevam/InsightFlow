@@ -2,9 +2,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { z } from "zod";
 import {
-  ALLOWED_EXTENSIONS,
   PROCESSING_STATUSES,
-  ProcessingStatus,
   type AllowedMimeType,
 } from "./document.constants.js";
 import { AppError } from "../../utils/app-error.util.js";

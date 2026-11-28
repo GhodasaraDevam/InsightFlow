@@ -5,7 +5,6 @@ import app from "../src/app.js";
 import { User } from "../src/modules/users/user.model.js";
 import { Session } from "../src/modules/sessions/session.model.js";
 import { UserRole, AccountStatus } from "../src/modules/users/user.constants.js";
-import { generateAccessToken } from "../src/utils/jwt.util.js";
 import { hashPassword } from "../src/utils/password.util.js";
 import { connectTestDb, disconnectTestDb, cleanupTestData } from "./test-helper.js";
 
@@ -15,7 +14,6 @@ describe("Milestone 2: Authentication & User API Tests", () => {
   const testPassword = "StrongPassword123!";
   let createdUserId: string;
   let validAccessToken: string;
-  let testSessionId: string;
 
   before(async () => {
     await connectTestDb();
@@ -132,7 +130,6 @@ describe("Milestone 2: Authentication & User API Tests", () => {
       // Find created session in database
       const session = await Session.findOne({ userId: createdUserId }).sort({ createdAt: -1 });
       assert.ok(session);
-      testSessionId = session._id.toString();
     });
 
     test("7. Rejects login with incorrect password without revealing user existence", async () => {

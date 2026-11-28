@@ -14,7 +14,7 @@ import { DocumentExtraction } from "../src/modules/document-processing/document-
 import { JobType, JobStatus } from "../src/modules/processing-jobs/processing-job.constants.js";
 import { StorageProvider, ProcessingStatus } from "../src/modules/documents/document.constants.js";
 import { jobQueueService, PermanentJobError } from "../src/queues/job-queue.service.js";
-import { DocumentWorker } from "../src/workers/document-worker.js";
+import { DocumentWorker, documentExtractionJobHandler } from "../src/workers/document-worker.js";
 import {
   countCharacters,
   countWords,
@@ -41,7 +41,6 @@ import {
   ChecksumMismatchError,
   ExtractionSizeLimitExceededError,
   DownloadTimeoutError,
-  TransientStorageError,
   StorageNetworkError,
   PermanentExtractionError,
   WorkerLeaseLostError,
@@ -1207,6 +1206,7 @@ describe("Milestone 4 — Phase 4.2: PDF and DOCX Text Extraction", () => {
         pollIntervalMs: 50,
         leaseTtlMs: 30000,
         userId: testUserId,
+        handler: documentExtractionJobHandler,
       });
 
       const processed = await worker.processNextJob();
@@ -1450,6 +1450,7 @@ describe("Milestone 4 — Phase 4.2: PDF and DOCX Text Extraction", () => {
         pollIntervalMs: 50,
         leaseTtlMs: 30000,
         userId: testUserId,
+        handler: documentExtractionJobHandler,
       });
 
       const processed = await worker.processNextJob();
@@ -1509,6 +1510,7 @@ describe("Milestone 4 — Phase 4.2: PDF and DOCX Text Extraction", () => {
         pollIntervalMs: 50,
         leaseTtlMs: 30000,
         userId: testUserId,
+        handler: documentExtractionJobHandler,
       });
 
       const processed = await worker.processNextJob();

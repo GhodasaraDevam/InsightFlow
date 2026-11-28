@@ -87,6 +87,15 @@ const processingJobSchema = new Schema<IProcessingJobDocument>(
       type: String,
       default: undefined,
     },
+    idempotencyKey: {
+      type: String,
+      default: undefined,
+      trim: true,
+    },
+    metadata: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+    },
   },
   {
     timestamps: true,
@@ -107,6 +116,15 @@ processingJobSchema.index(
   {
     unique: true,
     partialFilterExpression: { activeKey: { $type: "string" } },
+  }
+);
+
+// Unique partial index: exactly one job per permanent dispatch idempotencyKey across all lifecycle statuses
+processingJobSchema.index(
+  { idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
   }
 );
 
