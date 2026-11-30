@@ -25,7 +25,8 @@ export const errorHandler = (
     let message = "File upload failed";
     if (err.code === "LIMIT_FILE_SIZE") {
       const maxMb = Math.round(env.MAX_UPLOAD_SIZE_BYTES / (1024 * 1024));
-      message = `File exceeds maximum permitted size of ${maxMb}MB`;
+      const limitLabel = maxMb >= 1 ? `${maxMb}MB` : `${env.MAX_UPLOAD_SIZE_BYTES} bytes`;
+      message = `File exceeds maximum permitted size of ${limitLabel}`;
     } else if (err.code === "LIMIT_FILE_COUNT" || err.code === "LIMIT_UNEXPECTED_FILE") {
       message = `Invalid upload request: ${err.message}`;
     }

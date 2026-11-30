@@ -16,7 +16,14 @@ export const validateCsrfProtection = (
     return next();
   }
 
-  const originHeader = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : undefined);
+  let originHeader: string | undefined = req.headers.origin;
+  if (!originHeader && req.headers.referer) {
+    try {
+      originHeader = new URL(req.headers.referer).origin;
+    } catch {
+      return next(new AppError("Cross-Site Request Forgery (CSRF) protection rejected malformed referer", 403));
+    }
+  }
 
   // In test environment, skip if explicitly bypassed or origin matches
   if (env.NODE_ENV === "test" && !originHeader) {

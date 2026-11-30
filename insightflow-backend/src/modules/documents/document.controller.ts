@@ -119,6 +119,20 @@ export class DocumentController {
         res.setHeader("Content-Length", downloadResult.fileSize);
       }
 
+      downloadResult.stream.on("error", (streamErr) => {
+        if (!res.headersSent) {
+          next(streamErr);
+        } else {
+          res.destroy(streamErr);
+        }
+      });
+
+      res.on("close", () => {
+        if (!downloadResult.stream.destroyed) {
+          downloadResult.stream.destroy();
+        }
+      });
+
       downloadResult.stream.pipe(res);
     } catch (error) {
       next(error);

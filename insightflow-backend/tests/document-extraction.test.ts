@@ -1752,5 +1752,62 @@ describe("Milestone 4 — Phase 4.2: PDF and DOCX Text Extraction", () => {
       assert.strictEqual(result.document.processingStatus, ProcessingStatus.CHUNKING);
       assert.strictEqual(heartbeatResult, true);
     });
+
+    test("7.12 DOCX extraction persists actual rendered pageCount and pageCountVerified=true via LibreOffice", async (t) => {
+      const { resolveLibreOfficeBinary } = await import(
+        "../src/modules/document-processing/extractors/docx-paginator.js"
+      );
+      const binary = await resolveLibreOfficeBinary();
+      if (binary === "soffice") {
+        // Check if soffice is in PATH
+        const inPath = (process.env.PATH || "")
+          .split(path.delimiter)
+          .some((dir) => dir && fs.existsSync(path.join(dir, "soffice")));
+        if (!inPath) {
+          t.skip("LibreOffice (soffice) is not installed in this environment");
+          return;
+        }
+      }
+
+      const cases = [
+        { file: "one-page.docx", expectedPages: 1 },
+        { file: "three-page.docx", expectedPages: 3 },
+        { file: "five-page.docx", expectedPages: 5 },
+      ];
+
+      for (const { file, expectedPages } of cases) {
+        const buf = fs.readFileSync(path.join(__dirname, "fixtures", file));
+        const hash = sha256(buf);
+
+        const doc = await DocumentModel.create({
+          userId: testUserId,
+          originalName: file,
+          displayName: file,
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          extension: ".docx",
+          fileSize: buf.length,
+          checksum: hash,
+          storageProvider: StorageProvider.CLOUDINARY,
+          storageKey: `docx-pagination-${file}-${Date.now()}`,
+          storagePath: `https://cloudinary.com/${file}`,
+          processingStatus: ProcessingStatus.QUEUED,
+        });
+
+        globalThis.fetch = async () => {
+          return new Response(new Uint8Array(buf), {
+            status: 200,
+            headers: { "content-length": String(buf.length) },
+          });
+        };
+
+        const { extraction, document: updatedDoc } =
+          await documentExtractionService.extractDocument(doc._id, testUserId);
+
+        assert.strictEqual(updatedDoc.pageCount, expectedPages, `${file} DocumentModel.pageCount`);
+        assert.strictEqual(updatedDoc.pageCountVerified, true, `${file} pageCountVerified`);
+        assert.strictEqual(extraction.pageCount, expectedPages, `${file} DocumentExtraction.pageCount`);
+        assert.strictEqual(updatedDoc.processingStatus, ProcessingStatus.CHUNKING);
+      }
+    });
   });
 });

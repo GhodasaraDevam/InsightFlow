@@ -54,7 +54,7 @@ http://localhost:5000/api/v1
 | `POST` | `/documents/upload` | Bearer Access Token | 20 req / 15 min | `multipart/form-data` |
 
 **Form-Data Fields:**
-- `file`: Single binary file (`.pdf` or `.docx`). Maximum size: 20 MB (configurable via `MAX_UPLOAD_SIZE_BYTES`).
+- `file`: Single binary file (`.pdf` or `.docx` only). Maximum size: 5 MB by default (configurable via `MAX_UPLOAD_SIZE_BYTES`).
 
 **Validation Rules:**
 - Accept one document per request.

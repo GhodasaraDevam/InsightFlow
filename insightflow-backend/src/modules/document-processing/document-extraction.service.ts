@@ -264,7 +264,6 @@ export class DocumentExtractionService {
 
           // Update Document atomically inside transaction
           const docUpdate: Record<string, unknown> = {
-            pageCount: extractionOutput.pageCount,
             wordCount: extractionOutput.wordCount,
             characterCount: extractionOutput.characterCount,
             processingStatus: ProcessingStatus.CHUNKING,
@@ -280,13 +279,21 @@ export class DocumentExtractionService {
             docUpdate["metadata.subject"] = extractionOutput.metadata.subject;
           }
 
+          const updatePayload: Record<string, unknown> = { $set: docUpdate };
+          if (extractionOutput.pageCountAvailable !== false) {
+            docUpdate.pageCount = extractionOutput.pageCount;
+            docUpdate.pageCountVerified = true;
+          } else {
+            updatePayload.$unset = { pageCount: "", pageCountVerified: "" };
+          }
+
           const modifiedDoc = await DocumentModel.findOneAndUpdate(
             {
               _id: docObjectId,
               userId: userObjectId,
               isDeleted: false,
             },
-            { $set: docUpdate },
+            updatePayload,
             { new: true, session }
           );
 

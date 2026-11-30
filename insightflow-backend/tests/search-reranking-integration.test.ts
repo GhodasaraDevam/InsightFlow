@@ -109,6 +109,7 @@ describe("Phase 4.10: Search Reranking Integration & Grounded RAG Tests", () => 
     };
 
     const service = new RetrievalService({
+      retrievalEngine: "atlas",
       queryEmbeddingService: mockEmbedder,
       generationResolver: mockResolver,
       vectorSearchService: mockVectorSearcher,

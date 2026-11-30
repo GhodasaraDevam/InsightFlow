@@ -34,6 +34,7 @@ export interface IDocument {
   storagePath: string;
   checksum?: string;
   pageCount?: number;
+  pageCountVerified?: boolean;
   wordCount?: number;
   characterCount?: number;
   processingStatus: ProcessingStatus;

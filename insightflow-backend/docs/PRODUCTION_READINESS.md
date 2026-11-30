@@ -28,6 +28,8 @@ When deploying with `NODE_ENV=production`, the configuration engine enforces str
 |---|---|---|---|
 | `NODE_ENV` | Yes | Must be explicitly `"production"`. | `"development"`, `"test"` |
 | `PORT` | Optional (default: `5000`) | Integer between `1` and `65535`. | Non-numeric or out-of-range values |
+| `HOST` | Optional (default: all interfaces) | Optional bind address. Leave unset on Render (binds all interfaces on `$PORT`); set `HOST=127.0.0.1` only behind a local reverse proxy like Caddy. | Values containing whitespace |
+| `TRUST_PROXY_HOPS` | Optional (default: `0`) | Integer `0`–`10` specifying trusted reverse-proxy hops. Set `TRUST_PROXY_HOPS=1` when deployed behind Render's reverse proxy or a single Caddy proxy. | Non-integers, negative numbers, `> 10`, `"true"`, `"all"`, empty string |
 | `FRONTEND_URL` | Yes | Valid URL of the deployed frontend web application (e.g., `https://app.insightflow.com`). Used for CORS origins and CSRF protection. | Missing or malformed URLs |
 | `MONGODB_URI` | Yes | Valid connection string starting with `mongodb://` or `mongodb+srv://`. Must target a dedicated production database. | Cannot contain `insightflow_test` or `unused_unit_test`. |
 | `JWT_ACCESS_SECRET` | Yes | Minimum 32 characters, cryptographically random string. | Cannot be identical to `JWT_REFRESH_SECRET`. Cannot contain `"placeholder"`, `"your_jwt_access_secret"`, or `"change_me"`. |
@@ -35,7 +37,7 @@ When deploying with `NODE_ENV=production`, the configuration engine enforces str
 | `JWT_ACCESS_EXPIRES_IN` | Optional (default: `15m`) | Valid time string (e.g., `"15m"`). | Empty string |
 | `JWT_REFRESH_EXPIRES_IN` | Optional (default: `7d`) | Valid time string (e.g., `"7d"`). | Empty string |
 | `COOKIE_SECURE` | Yes | **Must be `true`** in production. Ensures refresh cookies are only sent over TLS/HTTPS. | Cannot be `"false"` or `false`. |
-| `COOKIE_SAME_SITE` | Optional (default: `lax`) | `"lax"` (standard same-site) or `"strict"`. Use `"none"` only if frontend is on a different root domain with TLS. | Values other than `lax`, `strict`, `none` |
+| `COOKIE_SAME_SITE` | Optional (default: `lax`) | `"lax"` (standard same-site) or `"strict"`. Use `"none"` (with `COOKIE_SECURE=true`) if frontend is on a different root domain or separate `.onrender.com` subdomain. | Values other than `lax`, `strict`, `none` |
 | `COOKIE_DOMAIN` | Optional | Shared cookie domain for subdomain authentication (e.g., `.insightflow.com`). | Invalid domain syntax |
 | `STORAGE_PROVIDER` | Yes | `"cloudinary"` (cloud storage) or `"local"` (persistent local disk / volume mount). | Unsupported providers (e.g., `"s3"`, `"gcs"`) |
 | `CLOUDINARY_CLOUD_NAME` | Conditional | Required when `STORAGE_PROVIDER=cloudinary`. | Empty or containing `"placeholder"`, `"test_cloud_name"` |
@@ -49,6 +51,10 @@ When deploying with `NODE_ENV=production`, the configuration engine enforces str
 | `RERANKER_ENABLED` | Optional (default: `false`) | `"true"` or `"false"`. | Non-boolean string |
 | `RERANKER_PROVIDER` | Conditional | If `RERANKER_ENABLED=true`, must be `"cohere"`. **Mock reranker is rejected when enabled in production.** | `"mock"` when `RERANKER_ENABLED=true` |
 | `COHERE_API_KEY` | Conditional | Required when `RERANKER_ENABLED=true` and `RERANKER_PROVIDER=cohere`. | Empty or containing `"placeholder"` |
+| `DOCX_PAGINATION_ENABLED` | Optional (default: `true`) | `"true"` or `"false"`. Enables headless LibreOffice DOCX-to-PDF conversion for actual DOCX page counts. | Non-boolean |
+| `LIBREOFFICE_PATH` | Optional | Explicit path to `soffice` / `libreoffice` binary; auto-detected if omitted. | Invalid path (falls back to `N/A` page count) |
+| `DOCX_PAGINATION_TIMEOUT_MS` | Optional (default: `15000`) | Bounded timeout in milliseconds per DOCX-to-PDF conversion. | Non-integer, `<= 0` |
+| `DOCX_PAGINATION_CONCURRENCY` | Optional (default: `2`) | Max concurrent LibreOffice conversions (`1`–`8`) to bound CPU/memory. | Non-integer, `<= 0` or `> 8` |
 | `SHUTDOWN_GRACE_PERIOD_MS`| Optional (default: `10000`) | Bounded timeout in milliseconds for in-flight requests and connections during shutdown. | Non-integer, `<= 0` |
 
 ---
@@ -62,8 +68,9 @@ Prior to launching in a staging or production environment, operators must verify
 - [ ] **Distinct 256-bit Secrets:** `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are generated using cryptographically secure random bytes (e.g., `openssl rand -hex 32`) and are completely different.
 - [ ] **Cookie Security:** `COOKIE_SECURE=true` is set. If frontend and API share a parent domain (e.g. `app.insightflow.com` and `api.insightflow.com`), configure `COOKIE_DOMAIN=.insightflow.com` with `COOKIE_SAME_SITE=lax`.
 - [ ] **Anti-CSRF Header Propagation:** The frontend client includes `X-InsightFlow-Client: web` or standard `Content-Type: application/json` on all mutating requests.
-- [ ] **Storage Volume Isolation:** If using `STORAGE_PROVIDER=local`, verify the storage mount point is outside the web server's static serving tree and has appropriate POSIX permissions (`0700` or `0750`).
-- [ ] **Rate Limiting Visibility:** Reverse proxy passes client IP via `X-Forwarded-For` or `CF-Connecting-IP`, and Express `app.set('trust proxy', 1)` is enabled if running behind a trusted proxy.
+- [ ] **Storage Volume Isolation:** If using `STORAGE_PROVIDER=local`, verify the storage mount point (recommended: `LOCAL_STORAGE_PATH=/var/lib/insightflow/storage`) is outside the web server's static serving tree and has appropriate POSIX permissions (`0700` or `0750`).
+- [ ] **Rate Limiting & Reverse Proxy Topology:** Caddy must be the only public route to the API. Bind the API locally (`HOST=127.0.0.1`), set `TRUST_PROXY_HOPS=1` so Express derives client IPs from Caddy's `X-Forwarded-For` header without trusting arbitrary upstream headers, and ensure Ollama (`11434`) is never publicly exposed.
+- [ ] **Same-Origin Frontend Build:** Build the frontend with `VITE_API_BASE_URL=/api/v1` so all API, health, refresh, and SSE requests target the same origin via Caddy without baking `localhost:5000` into `dist/`.
 - [ ] **No Secrets in Environment File Tracking:** No actual `.env` file is committed to version control (`.gitignore` must cover `.env`, `.env.*.local`).
 - [ ] **Production Health/Ready Probes:** Container orchestrator (Kubernetes, ECS, Nomad) is configured with liveness probe on `/api/v1/health` and readiness probe on `/api/v1/ready`.
 
@@ -120,18 +127,34 @@ If operating with Atlas Search enabled:
 InsightFlow supports two document storage backends:
 
 ### 5.1 Cloudinary Authenticated Storage (`STORAGE_PROVIDER=cloudinary`)
-- **Mode:** Authenticated / Private upload mode. Assets are not publicly accessible by raw URL.
-- **Signed Downloads:** The backend dynamically generates time-limited signed URLs (`/api/v1/documents/:id/download`) with 1-hour expiration.
-- **Atomic Deletions:** Deleting a document invokes Cloudinary asset destruction (`api.delete_resources`) and rolls back if database changes fail.
+- **Mode:** Authenticated / Private raw upload mode (`resource_type: "raw"`, `type: "authenticated"`). Assets are not publicly accessible by raw URL.
+- **Supported Upload Formats:** PDF (`.pdf`) and DOCX (`.docx`) only.
+- **Upload & Extraction Limits:** Both `MAX_UPLOAD_SIZE_BYTES` and `EXTRACTION_MAX_FILE_SIZE_BYTES` default to **5 MB (`5242880` bytes)**. Upload streams enforce a bounded 30-second timeout with single-settlement cleanup.
+- **Signed Downloads:** The backend dynamically generates time-limited signed URLs (`/api/v1/documents/:id/download`) with **300-second (5-minute)** expiration.
+- **Asset Deletion:** Deleting a document invokes `cloudinary.uploader.destroy` (`invalidate: true`), treating both `"ok"` and `"not found"` as idempotent success before soft-deleting in MongoDB. If Cloudinary deletion fails, MongoDB soft-deletion is aborted and HTTP 502 is returned.
 
-### 5.2 Local Storage (`STORAGE_PROVIDER=local`)
-- **Directory Path:** Configured via `LOCAL_STORAGE_PATH` (defaults to `./storage/documents`).
+### 5.2 Render Free Tier Deployment Settings
+When deploying to Render Free, configure the following environment variables on the backend Web Service:
+- `HOST=` (leave unset so Express binds to all interfaces on Render's `PORT`)
+- `TRUST_PROXY_HOPS=1`
+- `FRONTEND_URL=https://<your-frontend>.onrender.com`
+- `COOKIE_SECURE=true`
+- `COOKIE_SAME_SITE=none` (required for cross-site cookies across separate `.onrender.com` subdomains)
+- `STORAGE_PROVIDER=cloudinary`
+- `MAX_UPLOAD_SIZE_BYTES=5242880`
+- `EXTRACTION_MAX_FILE_SIZE_BYTES=5242880`
+- `DOCX_PAGINATION_ENABLED=false`
+- `WORKER_CONCURRENCY=1`
+- `ENABLE_IN_PROCESS_WORKER=true`
+
+### 5.3 Local Storage (`STORAGE_PROVIDER=local`)
+- **Directory Path:** Configured via `LOCAL_STORAGE_PATH` (defaults to `./storage/documents`; recommended production persistent path: `/var/lib/insightflow/storage`).
 - **Path Sanitization:** The security layer (`local-storage.security.ts`) prevents:
   - Directory traversal attacks (`../`, `..\\`).
   - Null-byte injections (`\0`).
   - URL-encoded path escapements (`%2e%2e`).
   - Storing assets inside web-accessible root directories (`/`, `.`, `public`, `static`).
-- **Disk Space Monitoring:** Operators must ensure the host mount has sufficient disk space. Uploads are strictly capped by `MAX_UPLOAD_SIZE_BYTES` (default 20MB).
+- **Disk Space Monitoring:** Operators must ensure the host mount has sufficient disk space. Uploads are strictly capped by `MAX_UPLOAD_SIZE_BYTES` (default 5 MB / `5242880` bytes).
 
 ---
 
@@ -144,25 +167,51 @@ InsightFlow supports two document storage backends:
 - **Retry Handling:** Exponential backoff with jitter on HTTP 429 (rate limits) and 5xx errors.
 
 ### 6.2 Ollama Local-First Provider (`EMBEDDING_PROVIDER=ollama`, `LLM_PROVIDER=ollama`)
-- **Base URL:** Configured via `OLLAMA_BASE_URL` (default `http://localhost:11434`).
-- **Default Models:** `nomic-embed-text` (768 dimensions), `gemma3:4b` (chat / answers).
-- **Process Isolation:** Ensure the Ollama daemon is running and has pre-pulled the target models before starting backend workers.
+- **Base URL:** Configured via `OLLAMA_BASE_URL` (default `http://localhost:11434`). Ollama must remain bound to localhost / private network and **must not be publicly exposed**.
+- **Default Models:** `nomic-embed-text` (`EMBEDDING_DIMENSIONS=768`), `gemma3:4b` (chat / answers).
+- **Recommended Initial Production Configuration:**
+  - **Ollama daemon environment:**
+    - `OLLAMA_NUM_PARALLEL=1`
+    - `OLLAMA_MAX_LOADED_MODELS=2`
+  - **InsightFlow backend environment:**
+    - `LLM_MODEL=gemma3:4b`
+    - `EMBEDDING_MODEL=nomic-embed-text`
+    - `WORKER_CONCURRENCY=1`
+    - `LLM_TIMEOUT_MS=90000`
+    - `REWRITE_TIMEOUT_MS=30000`
+    - `EMBEDDING_TIMEOUT_MS=60000`
+- **Process Isolation:** Ensure the Ollama daemon is running and has pre-pulled the target models (`gemma3:4b`, `nomic-embed-text`) before starting backend workers.
+
+### 6.3 Embedding Profile Identity & OpenAI-Compatible Providers (OpenRouter)
+- **Profile ID Format:** Embedding profiles use `provider:model:dimensions:version` (for example, `openai:text-embedding-3-small:1536:v1`).
+- **Colon-Containing Model Identifiers:** Model identifiers containing `:` (such as OpenRouter `:free` variants like `nvidia/nemotron-3.5-embed-1b:free`) are supported. `parseEmbeddingProfileId` reads the first segment as `provider`, the last segment as `version`, the second-to-last segment as `dimensions`, and joins all middle segments to preserve and reconstruct the original model identifier.
+- **Model Isolation & Re-Embedding:** Changing embedding models produces a distinct embedding profile ID. Vectors from different models or profiles must never be mixed; existing documents must be re-embedded under the new profile when changing embedding models.
+- **Dimension Alignment:** Production deployment requires `EMBEDDING_DIMENSIONS` and `ATLAS_VECTOR_SEARCH_INDEX_DIMENSIONS` to match (1536 for the default Atlas vector index).
+- **OpenRouter Dimensions Verification:** `OpenAIEmbeddingProvider` forwards `dimensions` unchanged in the OpenAI-compatible `embeddings.create` request payload. Accepting the parameter does not guarantee the upstream provider honors it, so any OpenRouter free model (e.g. `nvidia/nemotron-3.5-embed-1b:free`) requires an external API compatibility smoke test confirming the response vector length is exactly `1536` before production configuration is finalized.
 
 ---
 
 ## 7. Worker Startup, Scaling & Graceful Shutdown
 
 ### 7.1 Running the Worker Process
-Document parsing, chunking, and embedding generation are processed asynchronously by dedicated workers decoupled from the HTTP API server.
+Document parsing, chunking, and embedding generation are processed asynchronously by `DocumentWorker`. Two execution modes are supported:
 
-**Starting the worker:**
-```bash
-# Production compiled JS:
-NODE_ENV=production node dist/workers/document-worker.js
+1. **Standalone Worker (Local Development / Multi-Container Production, default `ENABLE_IN_PROCESS_WORKER=false`):**
+   ```bash
+   # Production compiled JS:
+   npm run worker
+   # or: NODE_ENV=production node dist/workers/document-worker.js
 
-# Local TypeScript development:
-npm run dev:worker
-```
+   # Local TypeScript development:
+   npm run dev:worker
+   ```
+   The standalone `npm run worker` command remains available for local development and dedicated worker deployments.
+
+2. **In-Process Worker (Render Free Web Service, `ENABLE_IN_PROCESS_WORKER=true`):**
+   - Runs a single `DocumentWorker` instance (preserving `WORKER_CONCURRENCY=1`) inside the Express API process.
+   - Starts **only after** the MongoDB connection succeeds (never starts if database connection fails).
+   - Stops **before** MongoDB disconnects during graceful shutdown.
+   - **Render Free Lifecycle Caveat:** Render Free may sleep or forcefully terminate the web service during idle periods, restarts, or deploys, which can interrupt in-flight processing before graceful drain completes. Existing job leases (`WORKER_LEASE_TTL_MS`) and stale recovery sweeps (`WORKER_STALE_RECOVERY_INTERVAL_MS` and startup recovery) allow interrupted jobs to be reclaimed and recovered after restart.
 
 ### 7.2 Worker Scalability & Lease Concurrency
 - **Lease Mechanism:** Workers claim jobs using atomic `findOneAndUpdate` queries on `processing_jobs` setting a `leaseToken` and `leaseExpiresAt = Date.now() + WORKER_LEASE_TTL_MS` (30s).
@@ -171,18 +220,19 @@ npm run dev:worker
 - **Retry Policy:** Exponential backoff (`baseDelay * 2^attempts`) up to `maxAttempts` (default: 3). Terminal failures transition job status to `FAILED`.
 
 ### 7.3 Graceful Shutdown Sequence
-Both the API server (`src/server.ts`) and the Document Worker (`src/workers/document-worker.ts`) handle `SIGTERM` and `SIGINT` signals with a 10-second bounded drain timeout:
+Both the API server (`src/server.ts`) and the standalone Document Worker (`src/workers/document-worker.ts`) handle `SIGTERM` and `SIGINT` signals idempotently with a 10-second bounded drain timeout (`SHUTDOWN_GRACE_PERIOD_MS`):
 
-1. **HTTP Server:**
+1. **HTTP Server (`src/server.ts`):**
    - Halts accepting new connections (`server.close()`).
    - Closes idle keep-alive connections (`server.closeIdleConnections()`).
-   - Waits for active HTTP requests and open SSE conversation streams to complete.
-   - Force-closes lingering connections if grace period expires (`server.closeAllConnections()`).
-   - Disconnects MongoDB connection cleanly.
-2. **Document Worker:**
-   - Clears polling timeouts and stale recovery intervals.
-   - Awaits active in-flight extraction and embedding jobs up to the grace period.
-   - Disconnects database cleanly.
+   - Waits for active HTTP requests and open SSE conversation streams to complete within `SHUTDOWN_GRACE_PERIOD_MS`, force-closing remaining lingering connections if the grace period expires (`server.closeAllConnections()`).
+2. **In-Process Document Worker (when `ENABLE_IN_PROCESS_WORKER=true`):**
+   - Stops claiming new work, clears polling timeouts and stale recovery intervals.
+   - Waits for the active in-flight job to settle or `SHUTDOWN_GRACE_PERIOD_MS` to expire.
+3. **Database Disconnect:**
+   - Disconnects MongoDB cleanly **only after** HTTP and worker shutdown handling complete.
+4. **Standalone Document Worker (`src/workers/document-worker.ts`):**
+   - Clears polling timeouts and stale recovery intervals, awaits active in-flight jobs up to the grace period, and disconnects MongoDB cleanly.
 
 ---
 
@@ -268,6 +318,17 @@ npm run build
 git diff --check
 ```
 
+### Frontend Production Build
+Run from `/Users/Devam/InsightFlow/insightflow-frontend`:
+```bash
+# 1. Separate-origin Render Static Site (supply deployed backend URL at build time):
+VITE_API_BASE_URL=https://<your-backend>.onrender.com/api/v1 npm run build
+
+# 2. Same-origin behind Caddy reverse proxy:
+VITE_API_BASE_URL=/api/v1 npm run build
+```
+For Render Static Site deployments using `BrowserRouter`, configure an SPA rewrite rule in the Render dashboard (`Source: /*` → `Destination: /index.html`, `Action: Rewrite` / HTTP `200`).
+
 ### Verification Against Isolated Test Database
 To execute integration tests against an isolated MongoDB instance:
 ```bash
@@ -284,3 +345,4 @@ NODE_ENV=test TEST_MONGODB_URI=mongodb://127.0.0.1:27017/insightflow_test npm ru
 3. **Single Process Worker Scale:** The default `WORKER_CONCURRENCY=1` processes one document extraction at a time per worker instance. For high-throughput ingestion, deploy multiple worker containers.
 4. **Ollama Warmup Latency:** Cold-starting local models (e.g. `gemma3:4b`) may incur an initial 3–5 second load latency into VRAM on the first request. Subsequent requests run at native inference speed.
 5. **PDF Visual/OCR Extraction:** The extraction engine extracts native textual streams and embedded structural layers from PDFs and DOCX files. Scanned raster-only images without an OCR text layer require an upstream OCR pipeline.
+6. **DOCX Pagination Runtime Dependency (LibreOffice):** Accurate page-count calculation for `.docx` documents requires LibreOffice (`soffice`) installed on the worker host or container image (e.g., `apt-get install -y --no-install-recommends libreoffice-writer` on Debian/Ubuntu containers, or `brew install --cask libreoffice` on macOS). When LibreOffice is unavailable, times out, or fails on a malformed file, DOCX text extraction still succeeds and `pageCount` is omitted (`Pages: N/A` in the UI). Serverless/read-only runtimes without LibreOffice cannot compute rendered DOCX page counts and should deploy the worker in a Docker container with `libreoffice-writer` installed.

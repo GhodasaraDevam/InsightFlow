@@ -58,8 +58,14 @@ export function buildEmbeddingProfileId(
   return `${normProvider}:${normModel}:${dimensions}:${normVersion}`;
 }
 
+const SUPPORTED_EMBEDDING_PROVIDERS = new Set(["openai", "mock", "ollama"]);
+
 /**
  * Parses an embedding profile ID into its constituent components.
+ * Supports model identifiers containing ':' (e.g. OpenRouter ':free' suffixes)
+ * by reading provider from the first segment, version from the last segment,
+ * dimensions from the second-to-last segment, and joining all middle segments
+ * to reconstruct the complete model identifier.
  */
 export function parseEmbeddingProfileId(profileId: string): EmbeddingProfile {
   if (!profileId || typeof profileId !== "string") {
@@ -69,18 +75,45 @@ export function parseEmbeddingProfileId(profileId: string): EmbeddingProfile {
   }
 
   const parts = profileId.split(":");
-  if (parts.length !== 4) {
+  if (parts.length < 4) {
     throw new EmbeddingConfigurationError(
       `Malformed embedding profileId '${profileId}'. Expected format 'provider:model:dimensions:version'`
     );
   }
 
-  const [provider, model, dimsStr, version] = parts;
-  const dimensions = Number.parseInt(dimsStr, 10);
+  const provider = parts[0];
+  const version = parts[parts.length - 1];
+  const dimsStr = parts[parts.length - 2];
+  const model = parts.slice(1, parts.length - 2).join(":");
 
-  if (Number.isNaN(dimensions) || dimensions <= 0) {
+  if (!provider || provider !== provider.trim() || !SUPPORTED_EMBEDDING_PROVIDERS.has(provider.toLowerCase())) {
+    throw new EmbeddingConfigurationError(
+      `Unsupported embedding provider '${provider}' in embedding profileId '${profileId}'`
+    );
+  }
+
+  if (!model || model.trim().length === 0) {
+    throw new EmbeddingConfigurationError(
+      `Empty model identifier in embedding profileId '${profileId}'`
+    );
+  }
+
+  if (!/^\d+$/.test(dimsStr)) {
     throw new EmbeddingConfigurationError(
       `Invalid dimensions '${dimsStr}' in embedding profileId '${profileId}'`
+    );
+  }
+
+  const dimensions = Number.parseInt(dimsStr, 10);
+  if (!Number.isSafeInteger(dimensions) || dimensions <= 0) {
+    throw new EmbeddingConfigurationError(
+      `Invalid dimensions '${dimsStr}' in embedding profileId '${profileId}'`
+    );
+  }
+
+  if (!version || version.trim().length === 0 || version !== version.trim()) {
+    throw new EmbeddingConfigurationError(
+      `Missing or invalid version '${version}' in embedding profileId '${profileId}'`
     );
   }
 

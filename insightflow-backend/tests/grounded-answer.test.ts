@@ -1,7 +1,12 @@
 import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { Types } from "mongoose";
-import { GroundedAnswerService, INSUFFICIENT_EVIDENCE_DEFAULT_MESSAGE } from "../src/modules/rag/grounded-answer.service.js";
+import {
+  GroundedAnswerService,
+  INSUFFICIENT_EVIDENCE_DEFAULT_MESSAGE,
+  GROUNDED_ANSWER_SYSTEM_PROMPT,
+  extractRelevantExcerpt,
+} from "../src/modules/rag/grounded-answer.service.js";
 import { ContextAssemblyService } from "../src/modules/rag/context-assembly.service.js";
 import { MockLLMProvider } from "../src/modules/rag/llm/mock-llm.provider.js";
 import {
@@ -283,5 +288,307 @@ describe("Phase 4.6: Grounded Answer Generation & Citation Validation Tests", ()
         err.statusCode === 400 &&
         err.message.includes("Query exceeds maximum permitted length")
     );
+  });
+
+  test("11. Regression: local engine defaults to hybrid mode (without cosine minScore) when mode and minScore are omitted", async () => {
+    let capturedParams: any;
+    mockRetrieval.search = async (_uid: any, params: any) => {
+      capturedParams = params;
+      return {
+        query: params.query,
+        results: [
+          {
+            ...makeSearchResultItem({
+              chunkId: "c-rrf-1",
+              score: 0.032787,
+              text: "Class XII (HSC) 71.38% at Charotar University.",
+            }),
+            rankingMethod: "rrf" as const,
+          },
+        ],
+        total: 1,
+      };
+    };
+
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "HSC score is 71.38%.",
+        citations: ["S1"],
+        insufficientEvidence: false,
+      },
+    });
+
+    const localAnswerService = new GroundedAnswerService({
+      retrieval: mockRetrieval,
+      contextAssembly: new ContextAssemblyService(),
+      llmProvider: mockLLM,
+      strictCitationValidation: true,
+      retrievalEngine: "local",
+    });
+
+    const response = await localAnswerService.generateAnswer(testUserId, {
+      query: "HSC",
+    });
+
+    assert.strictEqual(capturedParams.mode, "hybrid");
+    assert.strictEqual(capturedParams.minScore, undefined);
+    assert.strictEqual(response.insufficientEvidence, false);
+    assert.strictEqual(response.citations.length, 1);
+  });
+
+  test("12. Regression: uses vector mode when caller explicitly passes minScore without mode", async () => {
+    let capturedParams: any;
+    mockRetrieval.search = async (_uid: any, params: any) => {
+      capturedParams = params;
+      return {
+        query: params.query,
+        results: [
+          makeSearchResultItem({
+            chunkId: "c-vec-1",
+            score: 0.72,
+            rankingMethod: "vector",
+            text: "Explicit minScore vector result.",
+          }),
+        ],
+        total: 1,
+      };
+    };
+
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "Vector result.",
+        citations: ["S1"],
+        insufficientEvidence: false,
+      },
+    });
+
+    await answerService.generateAnswer(testUserId, {
+      query: "HSC",
+      minScore: 0.7,
+    });
+
+    assert.strictEqual(capturedParams.mode, "vector");
+    assert.strictEqual(capturedParams.minScore, 0.7);
+  });
+
+  test("13. Regression: explicit vector mode without minScore uses calibrated 0.35 threshold for nomic-embed-text scores", async () => {
+    let capturedParams: any;
+    mockRetrieval.search = async (_uid: any, params: any) => {
+      capturedParams = params;
+      return {
+        query: params.query,
+        results: [
+          makeSearchResultItem({
+            chunkId: "c-nomic-mid",
+            score: 0.4914,
+            rankingMethod: "vector",
+            text: "Class XII (HSC) 71.38%",
+          }),
+          makeSearchResultItem({
+            chunkId: "c-noise",
+            score: 0.2,
+            rankingMethod: "vector",
+            text: "Unrelated noise chunk",
+          }),
+        ],
+        total: 2,
+      };
+    };
+
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "Class XII (HSC) is 71.38%.",
+        citations: ["S1"],
+        insufficientEvidence: false,
+      },
+    });
+
+    const response = await answerService.generateAnswer(testUserId, {
+      query: "HSC",
+      mode: "vector",
+    });
+
+    assert.strictEqual(capturedParams.mode, "vector");
+    assert.strictEqual(capturedParams.minScore, 0.35);
+    assert.strictEqual(response.retrieval.retrievedChunks, 2);
+    assert.strictEqual(response.retrieval.usedChunks, 1);
+  });
+
+  test("14. Regression: citation snippet extracts exact supporting resume excerpt rather than header", async () => {
+    const resumeChunkText = [
+      "DEVAM GHODASARA",
+      "9426431542 | devamghodasara20@gmail.com | LinkedIn | GitHub",
+      "PROFESSIONAL SUMMARY",
+      "Computer Engineering student specializing in Full Stack Development.",
+      "EDUCATION",
+      "Charotar University of Science and Technology (CHARUSAT) 2023 - 2027",
+      "B.Tech Computer Engineering CGPA: 8.62",
+      "Class XII (HSC) 71.38%",
+      "Class X (SSC) 93.16%",
+      "TECHNICAL SKILLS",
+      "Core Concepts: DSA, OOP, DBMS, Authentication, API Integration, System Design",
+    ].join("\n");
+
+    mockRetrieval.search = async () => ({
+      query: "What is my HSC percentage?",
+      results: [
+        {
+          ...makeSearchResultItem({
+            chunkId: "resume-chunk-0",
+            documentName: "Devam_Ghodasara_Resume_2026.pdf",
+            score: 0.032787,
+            text: resumeChunkText,
+          }),
+          rankingMethod: "rrf" as const,
+        },
+      ],
+      total: 1,
+    });
+
+    const cases = [
+      {
+        query: "What is my HSC result?",
+        answer: "Your HSC result is 71.38%.",
+        expectedExcerpt: "Class XII (HSC) 71.38%",
+      },
+      {
+        query: "What is my HSC percentage?",
+        answer: "Your Class XII (HSC) percentage is 71.38%.",
+        expectedExcerpt: "Class XII (HSC) 71.38%",
+      },
+      {
+        query: "HSC",
+        answer: "Class XII (HSC) 71.38%",
+        expectedExcerpt: "Class XII (HSC) 71.38%",
+      },
+      {
+        query: "Which university am I studying at?",
+        answer: "You are studying at Charotar University of Science and Technology (CHARUSAT).",
+        expectedExcerpt: "Charotar University of Science and Technology (CHARUSAT)",
+      },
+    ];
+
+    for (const tc of cases) {
+      mockLLM.configure({
+        fixedResponse: {
+          answer: tc.answer,
+          citations: ["S1"],
+          insufficientEvidence: false,
+        },
+      });
+
+      const response = await answerService.generateAnswer(testUserId, {
+        query: tc.query,
+      });
+
+      assert.strictEqual(response.insufficientEvidence, false);
+      assert.strictEqual(response.citations.length, 1);
+      assert.ok(
+        response.citations[0].snippet.includes(tc.expectedExcerpt),
+        `Expected citation snippet for '${tc.query}' to include '${tc.expectedExcerpt}', got '${response.citations[0].snippet}'`
+      );
+      assert.ok(response.citations[0].snippet.length <= 200);
+    }
+
+    // Verify system prompt enforces entity distinction and no fact substitution
+    assert.ok(GROUNDED_ANSWER_SYSTEM_PROMPT.includes("Class XII (HSC) vs Class X (SSC)"));
+    assert.ok(GROUNDED_ANSWER_SYSTEM_PROMPT.includes("NEVER substitute"));
+
+    // Verify extractRelevantExcerpt falls back cleanly when no terms match
+    const fallback = extractRelevantExcerpt("A".repeat(300), "unrelated", "nothing", 200);
+    assert.strictEqual(fallback.length, 200);
+  });
+
+  test("15. Regression: entity-alignment repair prevents HSC/SSC swap, CGPA pollution, and wrong-project repetition", async () => {
+    const chunk0Text = [
+      "EDUCATION",
+      "Charotar University of Science and Technology (CHARUSAT) 2023 – 2027",
+      "B.Tech Computer Engineering CGPA: 8.62",
+      "Class XII (HSC) 71.38%",
+      "Class X (SSC) 93.16%",
+      "TECHNICAL SKILLS",
+      "• Core Concepts: DSA, OOP, DBMS, Authentication, API Integration, System Design",
+    ].join("\n");
+
+    const chunk1Text = [
+      "PROJECTS",
+      "InsightFlow – AI-Powered Document Intelligence Platform January 2026 – April 2026",
+      "React.js, TypeScript, Node.js, Express.js, MongoDB, AI APIs",
+      "• Building an AI platform for document uploads, contextual search, and natural-language question answering.",
+      "DevPulse – Real-Time Engineering Collaboration Platform May 2025 – August 2025",
+      "React.js, TypeScript, Node.js, Express.js, MongoDB, Socket.IO",
+      "• Building a collaboration platform for project management, issue tracking, and sprint planning.",
+    ].join("\n");
+
+    mockRetrieval.search = async (_uid: any, params: any) => ({
+      query: params.query,
+      results: [
+        makeSearchResultItem({
+          chunkId: "c-edu",
+          chunkIndex: 0,
+          score: 0.9,
+          text: chunk0Text,
+        }),
+        makeSearchResultItem({
+          chunkId: "c-proj",
+          chunkIndex: 1,
+          score: 0.85,
+          text: chunk1Text,
+        }),
+      ],
+      total: 2,
+    });
+
+    // Case A: LLM swaps HSC -> SSC
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "Class X (SSC) 93.16%",
+        citations: ["S1"],
+        insufficientEvidence: false,
+      },
+    });
+    const hscRes = await answerService.generateAnswer(testUserId, { query: "Class XII / HSC" });
+    assert.strictEqual(hscRes.insufficientEvidence, false);
+    assert.ok(hscRes.answer.includes("71.38%"));
+    assert.ok(!hscRes.answer.includes("93.16%"));
+    assert.ok(hscRes.citations[0].snippet.includes("Class XII (HSC) 71.38%"));
+    assert.ok(!hscRes.citations[0].snippet.includes("Class X (SSC)"));
+
+    // Case B: LLM pollutes CGPA with Class XII
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "The current CGPA for Class XII (HSC) is 8.62.",
+        citations: ["S1"],
+        insufficientEvidence: true,
+      },
+    });
+    const cgpaRes = await answerService.generateAnswer(testUserId, { query: "Current CGPA" });
+    assert.strictEqual(cgpaRes.insufficientEvidence, false);
+    assert.ok(cgpaRes.answer.includes("8.62"));
+    assert.ok(!cgpaRes.answer.includes("Class XII"));
+    assert.ok(cgpaRes.citations[0].snippet.includes("CGPA: 8.62"));
+
+    // Case C: LLM repeats InsightFlow when asked about DevPulse and cites both S1 and S2
+    mockLLM.configure({
+      fixedResponse: {
+        answer: "InsightFlow – AI-Powered Document Intelligence Platform",
+        citations: ["S1", "S2"],
+        insufficientEvidence: false,
+      },
+    });
+    const devPulseRes = await answerService.generateAnswer(testUserId, {
+      query: "Tell me about the project DevPulse",
+    });
+    assert.strictEqual(devPulseRes.insufficientEvidence, false);
+    assert.ok(devPulseRes.answer.includes("DevPulse"));
+    assert.ok(!devPulseRes.answer.includes("InsightFlow"));
+    assert.strictEqual(devPulseRes.citations.length, 1);
+    assert.strictEqual(devPulseRes.citations[0].chunkId, "c-proj");
+    assert.ok(devPulseRes.citations[0].snippet.includes("DevPulse"));
+  });
+
+  test("16. System prompt enforces section & category fidelity (projects vs experience)", () => {
+    assert.ok(GROUNDED_ANSWER_SYSTEM_PROMPT.includes("SECTION & CATEGORY FIDELITY"));
+    assert.ok(GROUNDED_ANSWER_SYSTEM_PROMPT.includes("NEVER reclassify a project as employment"));
   });
 });

@@ -2,21 +2,22 @@ import { rateLimit } from "express-rate-limit";
 import type { Request, Response } from "express";
 import { env } from "../config/env.js";
 
-interface RateLimiterConfig {
+export interface RateLimiterConfig {
   windowMs?: number;
   limit: number;
   message: string;
   detailMessage: string;
   field?: string;
+  skip?: () => boolean;
 }
 
-const createRateLimiter = (options: RateLimiterConfig) => {
+export const createRateLimiter = (options: RateLimiterConfig) => {
   return rateLimit({
     windowMs: options.windowMs ?? 15 * 60 * 1000,
     limit: options.limit,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => env.NODE_ENV === "test" || process.env.NODE_ENV === "test",
+    skip: options.skip ?? (() => env.NODE_ENV === "test" || process.env.NODE_ENV === "test"),
     handler: (_req: Request, res: Response) => {
       res.status(429).json({
         success: false,

@@ -1,4 +1,4 @@
-import express from "express";
+import express, { type Express } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
@@ -12,7 +12,21 @@ import answerRoutes from "./modules/rag/rag.routes.js";
 import conversationRoutes from "./modules/conversations/conversation.routes.js";
 import { errorHandler } from "./middlewares/error-handler.middleware.js";
 
+/**
+ * Configures Express proxy trust using an explicit hop count.
+ * A hop count of 0 disables proxy header trust (safe default for direct local/test traffic).
+ * A positive integer (e.g. 1 behind Caddy) trusts exactly that many immediate reverse-proxy hops.
+ */
+export function configureTrustProxy(
+  targetApp: Express,
+  hops: number = env.TRUST_PROXY_HOPS
+): void {
+  targetApp.set("trust proxy", hops > 0 ? hops : false);
+}
+
 const app = express();
+
+configureTrustProxy(app, env.TRUST_PROXY_HOPS);
 
 app.use(helmet());
 

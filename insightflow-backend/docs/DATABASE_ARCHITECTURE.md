@@ -211,8 +211,8 @@ Stores document metadata. Actual binary files are stored externally (local files
 | `userId` | ObjectId | ✅ | References `users._id` (document owner) |
 | `originalName` | String | ✅ | Original upload filename (max 500 chars) |
 | `displayName` | String | ✅ | User-facing display name (max 500 chars) |
-| `mimeType` | String | ✅ | Restricted to: `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain` |
-| `extension` | String | ✅ | Restricted to: `.pdf`, `.docx`, `.txt` |
+| `mimeType` | String | ✅ | Upload allowlist: `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document` (historical `text/plain` retained in schema enum for backward compatibility) |
+| `extension` | String | ✅ | Upload allowlist: `.pdf`, `.docx` (historical `.txt` retained in schema enum for backward compatibility) |
 | `fileSize` | Number | ✅ | Bytes. Min: 1, Max: 52,428,800 (50 MB) |
 | `storageProvider` | String | ✅ | Enum: `local`, `gcs`, `s3`. Default: `local` |
 | `storageKey` | String | ✅ | Unique key in storage system |

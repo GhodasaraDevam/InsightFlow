@@ -14,6 +14,29 @@ export const envSchema = z.object({
     .max(65535)
     .default(5000),
 
+  HOST: z
+    .string()
+    .optional()
+    .transform((val) => (val && val.trim().length > 0 ? val.trim() : undefined))
+    .refine((val) => val === undefined || !/\s/.test(val), {
+      message: "HOST cannot contain whitespace",
+    }),
+
+  TRUST_PROXY_HOPS: z.preprocess(
+    (val) => {
+      if (val === undefined) return 0;
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (trimmed.length === 0 || !/^\d+$/.test(trimmed)) {
+          return Number.NaN;
+        }
+        return Number(trimmed);
+      }
+      return val;
+    },
+    z.number().int().min(0).max(10)
+  ),
+
   FRONTEND_URL: z
     .string()
     .url()
@@ -87,7 +110,7 @@ export const envSchema = z.object({
     .number()
     .int()
     .positive()
-    .default(20 * 1024 * 1024),
+    .default(5 * 1024 * 1024),
 
   WORKER_POLL_INTERVAL_MS: z.coerce
     .number()
@@ -113,6 +136,12 @@ export const envSchema = z.object({
     .positive()
     .default(1),
 
+  ENABLE_IN_PROCESS_WORKER: z
+    .string()
+    .optional()
+    .transform((val) => val === "true")
+    .default(false),
+
   WORKER_STALE_RECOVERY_INTERVAL_MS: z.coerce
     .number()
     .int()
@@ -123,7 +152,7 @@ export const envSchema = z.object({
     .number()
     .int()
     .positive()
-    .default(20 * 1024 * 1024),
+    .default(5 * 1024 * 1024),
 
   EXTRACTION_MAX_PAGES: z.coerce
     .number()
@@ -166,6 +195,30 @@ export const envSchema = z.object({
     .int()
     .positive()
     .default(1000),
+
+  DOCX_PAGINATION_ENABLED: z
+    .string()
+    .optional()
+    .transform((val) => val !== "false")
+    .default(true),
+
+  LIBREOFFICE_PATH: z
+    .string()
+    .optional()
+    .transform((val) => (val && val.trim().length > 0 ? val.trim() : undefined)),
+
+  DOCX_PAGINATION_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15000),
+
+  DOCX_PAGINATION_CONCURRENCY: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(8)
+    .default(2),
 
   CHUNKING_TARGET_SIZE_CHARS: z.coerce
     .number()
@@ -432,7 +485,7 @@ export const envSchema = z.object({
     .number()
     .min(0)
     .max(1)
-    .default(0.65),
+    .default(0.35),
 
   RAG_MIN_RERANK_SCORE: z.coerce
     .number()

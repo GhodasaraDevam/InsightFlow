@@ -16,6 +16,36 @@ export interface PdfExtractorOptions {
   maxTextSizeBytes?: number;
 }
 
+/**
+ * Extracts the exact page count from a PDF buffer using unpdf / pdfjs-dist.
+ * Reused by DOCX-to-PDF pagination so PDF page counting has a single source of truth.
+ */
+export async function extractPdfPageCount(buffer: Buffer): Promise<number> {
+  if (!buffer || buffer.length === 0) {
+    throw new CorruptedDocumentError("PDF buffer is empty or null");
+  }
+
+  const uint8Data = new Uint8Array(
+    buffer.buffer,
+    buffer.byteOffset,
+    buffer.byteLength
+  );
+
+  const proxy = await getDocumentProxy(uint8Data);
+  try {
+    const totalPages = proxy.numPages;
+    if (!totalPages || totalPages <= 0) {
+      throw new CorruptedDocumentError("PDF document has 0 pages or invalid page table");
+    }
+    return totalPages;
+  } finally {
+    const maybeDestroyable = proxy as unknown as { destroy?: () => Promise<void> | void };
+    if (typeof maybeDestroyable.destroy === "function") {
+      await maybeDestroyable.destroy();
+    }
+  }
+}
+
 export class PdfExtractor implements IDocumentExtractor {
   public readonly format = "pdf";
   public readonly mimeTypes = ["application/pdf"] as const;

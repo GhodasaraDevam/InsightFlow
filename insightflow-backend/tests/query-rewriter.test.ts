@@ -199,4 +199,198 @@ describe("Phase 4.7: Query Rewriter Service Unit Tests", () => {
     assert.ok(recordedCall.systemPrompt.includes("UNTRUSTED CONTEXT BOUNDARY"));
     assert.strictEqual(result.originalQuery, query);
   });
+
+  test("9. Regression: rejects topic-hijacked rewrite for standalone university question after SSC history", async () => {
+    const sscHistory: ConversationTurn[] = [
+      { role: "user", content: "SSC", sequence: 1 },
+      {
+        role: "assistant",
+        content: "Class X (SSC) percentage was 93.16% according to Source [S1].",
+        sequence: 2,
+      },
+    ];
+
+    // Simulate an LLM erroneously rewriting a standalone university question to the prior SSC topic
+    mockLLM.generateAnswer = async () => ({
+      rawContent: JSON.stringify({
+        rewrittenQuery: "Class X (SSC) percentage",
+        rewriteApplied: true,
+      }),
+      parsedOutput: {
+        rewrittenQuery: "Class X (SSC) percentage",
+        rewriteApplied: true,
+      },
+      model: "mock-llm",
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+
+    const query = "Which university am I studying at?";
+    const result = await rewriterService.rewriteQuery({
+      query,
+      history: sscHistory,
+    });
+
+    assert.strictEqual(result.originalQuery, query);
+    assert.strictEqual(result.rewrittenQuery, query);
+    assert.strictEqual(result.rewriteApplied, false);
+    assert.strictEqual(result.metadata?.reason, "rejected_topic_drift");
+  });
+
+  test("10. Regression: rejects rewrite that swaps or drops HSC vs SSC entity qualifiers", async () => {
+    const sscHistory: ConversationTurn[] = [
+      { role: "user", content: "What is my SSC result?", sequence: 1 },
+      {
+        role: "assistant",
+        content: "Class X (SSC) 93.16%",
+        sequence: 2,
+      },
+    ];
+
+    mockLLM.generateAnswer = async () => ({
+      rawContent: JSON.stringify({
+        rewrittenQuery: "What is my Class X (SSC) percentage?",
+        rewriteApplied: true,
+      }),
+      parsedOutput: {
+        rewrittenQuery: "What is my Class X (SSC) percentage?",
+        rewriteApplied: true,
+      },
+      model: "mock-llm",
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+
+    for (const hscQuery of ["What is my HSC result?", "What is my HSC percentage?", "HSC"]) {
+      const result = await rewriterService.rewriteQuery({
+        query: hscQuery,
+        history: sscHistory,
+      });
+      assert.strictEqual(result.rewrittenQuery, hscQuery);
+      assert.strictEqual(result.rewriteApplied, false);
+      assert.strictEqual(result.metadata?.reason, "rejected_topic_drift");
+    }
+  });
+
+  test("11. Regression: rejects topic hijacking and entity pollution for standalone studying and CGPA queries", async () => {
+    const sscHistory: ConversationTurn[] = [
+      { role: "user", content: "SSC", sequence: 1 },
+      { role: "assistant", content: "Class X (SSC) 93.16%", sequence: 2 },
+    ];
+
+    // Case A: LLM hijacks "Where am I studying at?" -> "Class XII / HSC"
+    mockLLM.generateAnswer = async () => ({
+      rawContent: JSON.stringify({
+        rewrittenQuery: "Class XII / HSC",
+        rewriteApplied: true,
+      }),
+      parsedOutput: {
+        rewrittenQuery: "Class XII / HSC",
+        rewriteApplied: true,
+      },
+      model: "mock-llm",
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+
+    const studyingResult = await rewriterService.rewriteQuery({
+      query: "Where am I studying at?",
+      history: sscHistory,
+    });
+    assert.strictEqual(studyingResult.rewrittenQuery, "Where am I studying at?");
+    assert.strictEqual(studyingResult.rewriteApplied, false);
+    assert.strictEqual(studyingResult.metadata?.reason, "rejected_topic_drift");
+
+    // Case B: LLM pollutes "Current CGPA" with SSC percentage and university from history
+    mockLLM.generateAnswer = async () => ({
+      rawContent: JSON.stringify({
+        rewrittenQuery: "Current CGPA for Class X (SSC) 93.16% at Charotar University of Science and Technology (CHARUSAT)",
+        rewriteApplied: true,
+      }),
+      parsedOutput: {
+        rewrittenQuery: "Current CGPA for Class X (SSC) 93.16% at Charotar University of Science and Technology (CHARUSAT)",
+        rewriteApplied: true,
+      },
+      model: "mock-llm",
+      usage: { promptTokens: 10, completionTokens: 12, totalTokens: 22 },
+    });
+
+    const cgpaResult = await rewriterService.rewriteQuery({
+      query: "Current CGPA",
+      history: sscHistory,
+    });
+    assert.strictEqual(cgpaResult.rewrittenQuery, "Current CGPA");
+    assert.strictEqual(cgpaResult.rewriteApplied, false);
+    assert.strictEqual(cgpaResult.metadata?.reason, "rejected_topic_drift");
+  });
+
+  test("12. Regression: resolves multi-turn ordinal and pronoun project references (1st, 2nd prj, it, third one)", async () => {
+    const projectHistory: ConversationTurn[] = [
+      { role: "user", content: "What are my project names?", sequence: 1 },
+      {
+        role: "assistant",
+        content: "The project names are InsightFlow, DevPulse, and APIForge.",
+        sequence: 2,
+      },
+    ];
+
+    const firstRes = await rewriterService.rewriteQuery({
+      query: "What is inside my first project?",
+      history: projectHistory,
+    });
+    assert.strictEqual(firstRes.rewriteApplied, true);
+    assert.ok(firstRes.rewrittenQuery.includes("InsightFlow"));
+
+    const secondRes = await rewriterService.rewriteQuery({
+      query: "2nd prj",
+      history: projectHistory,
+    });
+    assert.strictEqual(secondRes.rewriteApplied, true);
+    assert.ok(secondRes.rewrittenQuery.includes("DevPulse"));
+
+    // Simulate follow-up after DevPulse
+    const afterDevPulseHistory: ConversationTurn[] = [
+      ...projectHistory,
+      { role: "user", content: "2nd prj", sequence: 3 },
+      {
+        role: "assistant",
+        content: "DevPulse is a Real-Time Engineering Collaboration Platform using React.js, TypeScript, Node.js, Express.js, MongoDB, Socket.IO.",
+        sequence: 4,
+      },
+    ];
+
+    // Even if LLM fails to rewrite "it", deterministic pronoun fallback resolves it to DevPulse
+    mockLLM.generateAnswer = async () => ({
+      rawContent: JSON.stringify({
+        rewrittenQuery: "What technologies does it use?",
+        rewriteApplied: false,
+      }),
+      parsedOutput: {
+        rewrittenQuery: "What technologies does it use?",
+        rewriteApplied: false,
+      },
+      model: "mock-llm",
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+
+    const itRes = await rewriterService.rewriteQuery({
+      query: "What technologies does it use?",
+      history: afterDevPulseHistory,
+    });
+    assert.strictEqual(itRes.rewriteApplied, true);
+    assert.ok(itRes.rewrittenQuery.includes("DevPulse"));
+
+    // Third project resolution even after 6+ turns have elapsed
+    const longHistory: ConversationTurn[] = [
+      ...afterDevPulseHistory,
+      { role: "user", content: "What technologies does it use?", sequence: 5 },
+      { role: "assistant", content: "DevPulse uses Socket.IO.", sequence: 6 },
+      { role: "user", content: "Who is the author?", sequence: 7 },
+      { role: "assistant", content: "Devam Ghodasara", sequence: 8 },
+    ];
+
+    const thirdRes = await rewriterService.rewriteQuery({
+      query: "What about the third one?",
+      history: longHistory,
+    });
+    assert.strictEqual(thirdRes.rewriteApplied, true);
+    assert.ok(thirdRes.rewrittenQuery.includes("APIForge"));
+  });
 });

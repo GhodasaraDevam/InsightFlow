@@ -93,6 +93,7 @@ describe("Phase 4.9: Hybrid Retrieval (BM25 + Vector Search + RRF) Integration T
     };
 
     const service = new RetrievalService({
+      retrievalEngine: "atlas",
       queryEmbeddingService: mockEmbedder,
       generationResolver: mockResolver,
       vectorSearchService: mockVectorSearcher,

@@ -19,63 +19,164 @@ export interface TemporaryDownloadUrlResult {
   expiresInSeconds: number;
 }
 
+export interface UploadDocumentOptions {
+  publicId: string;
+  filename?: string;
+  timeoutMs?: number;
+}
+
 export class CloudinaryService {
   /**
-   * Uploads a document buffer to Cloudinary using authenticated raw delivery.
+   * Uploads a document buffer to Cloudinary using authenticated raw delivery
+   * with bounded timeout and single-settlement stream error handling.
    */
   public async uploadDocument(
     buffer: Buffer,
-    options: {
-      publicId: string;
-      filename?: string;
-    }
+    options: UploadDocumentOptions
   ): Promise<SafeCloudinaryUploadResult> {
-    return new Promise((resolve, reject) => {
-      const uploadStream = cloudinary.uploader.upload_stream(
-        {
-          folder: CLOUDINARY_CONFIG.FOLDER,
-          resource_type: CLOUDINARY_CONFIG.RESOURCE_TYPE,
-          type: CLOUDINARY_CONFIG.DELIVERY_TYPE,
-          public_id: options.publicId,
-          use_filename: false,
-          unique_filename: false,
-          overwrite: true,
-        },
-        (error, result) => {
-          if (error || !result) {
-            console.error("[CloudinaryService.uploadDocument] Upload failed:", {
-              message: error?.message || "Unknown Cloudinary error",
-              publicId: options.publicId,
-            });
-            return reject(
-              new AppError(
-                "Failed to upload document to storage provider",
-                502
-              )
-            );
-          }
+    const timeoutMs =
+      options.timeoutMs && options.timeoutMs > 0
+        ? options.timeoutMs
+        : CLOUDINARY_CONFIG.DEFAULT_UPLOAD_TIMEOUT_MS;
 
-          resolve({
-            assetId: result.asset_id,
-            publicId: result.public_id,
-            resourceType: result.resource_type,
-            deliveryType: result.type,
-            format: result.format || "",
-            bytes: result.bytes,
-            version: result.version,
-            secureUrl: result.secure_url,
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      let uploadStream: ReturnType<typeof cloudinary.uploader.upload_stream> | undefined;
+      let readableStream: Readable | undefined;
+
+      const clearTimer = (): void => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+
+      const cleanupStreams = (): void => {
+        if (readableStream) {
+          if (uploadStream) {
+            readableStream.unpipe(uploadStream);
+          }
+          if (!readableStream.destroyed) {
+            readableStream.destroy();
+          }
+        }
+        if (
+          uploadStream &&
+          typeof uploadStream.destroy === "function" &&
+          !uploadStream.destroyed
+        ) {
+          uploadStream.destroy();
+        }
+      };
+
+      const settleReject = (
+        logLabel: string,
+        logMeta: Record<string, unknown>
+      ): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimer();
+        console.error(logLabel, logMeta);
+        cleanupStreams();
+        reject(
+          new AppError(
+            "Failed to upload document to storage provider",
+            502
+          )
+        );
+      };
+
+      const settleResolve = (result: SafeCloudinaryUploadResult): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimer();
+        resolve(result);
+      };
+
+      timer = setTimeout(() => {
+        settleReject("[CloudinaryService.uploadDocument] Upload timed out:", {
+          publicId: options.publicId,
+          timeoutMs,
+        });
+      }, timeoutMs);
+
+      try {
+        uploadStream = cloudinary.uploader.upload_stream(
+          {
+            folder: CLOUDINARY_CONFIG.FOLDER,
+            resource_type: CLOUDINARY_CONFIG.RESOURCE_TYPE,
+            type: CLOUDINARY_CONFIG.DELIVERY_TYPE,
+            public_id: options.publicId,
+            use_filename: false,
+            unique_filename: false,
+            overwrite: true,
+          },
+          (error, result) => {
+            if (error || !result) {
+              settleReject("[CloudinaryService.uploadDocument] Upload failed:", {
+                message: error?.message || "Unknown Cloudinary error",
+                publicId: options.publicId,
+              });
+              return;
+            }
+
+            settleResolve({
+              assetId: result.asset_id,
+              publicId: result.public_id,
+              resourceType: result.resource_type,
+              deliveryType: result.type,
+              format: result.format || "",
+              bytes: result.bytes,
+              version: result.version,
+              secureUrl: result.secure_url,
+            });
+          }
+        );
+
+        if (typeof uploadStream?.on === "function") {
+          uploadStream.on("error", (streamError: Error) => {
+            settleReject(
+              "[CloudinaryService.uploadDocument] Upload stream error:",
+              {
+                message: streamError?.message || "Unknown stream error",
+                publicId: options.publicId,
+              }
+            );
           });
         }
-      );
 
-      const readableStream = new Readable({
-        read() {
-          this.push(buffer);
-          this.push(null);
-        },
-      });
+        readableStream = new Readable({
+          read() {
+            this.push(buffer);
+            this.push(null);
+          },
+        });
 
-      readableStream.pipe(uploadStream);
+        readableStream.on("error", (streamError: Error) => {
+          settleReject(
+            "[CloudinaryService.uploadDocument] Read stream error:",
+            {
+              message: streamError?.message || "Unknown read stream error",
+              publicId: options.publicId,
+            }
+          );
+        });
+
+        readableStream.pipe(uploadStream);
+      } catch (error) {
+        settleReject(
+          "[CloudinaryService.uploadDocument] Upload initialization failed:",
+          {
+            publicId: options.publicId,
+            message: (error as Error)?.message || "Unknown error",
+          }
+        );
+      }
     });
   }
 

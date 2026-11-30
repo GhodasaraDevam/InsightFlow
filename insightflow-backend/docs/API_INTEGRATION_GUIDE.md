@@ -398,7 +398,7 @@ fetch("http://localhost:5000/api/v1/auth/refresh", {
 
 #### 1. Upload Document (`POST /api/v1/documents/upload`)
 - **Headers:** `Authorization: Bearer <accessToken>`, `Content-Type: multipart/form-data`
-- **Form Data Field:** `file` (single `.pdf` or `.docx` file, max 20 MB).
+- **Form Data Field:** `file` (single `.pdf` or `.docx` file only, max 5 MB by default).
 - **Response (201 Created):**
   ```json
   {
@@ -482,7 +482,7 @@ fetch("http://localhost:5000/api/v1/auth/refresh", {
     "data": {
       "downloadUrl": "https://res.cloudinary.com/...",
       "expiresAt": "2026-11-28T11:15:00.000Z",
-      "expiresInSeconds": 3600
+      "expiresInSeconds": 300
     }
   }
   ```

@@ -238,12 +238,20 @@ export const validateDocumentFile = (file?: Express.Multer.File): ValidatedDocum
 
   if (file.size > env.MAX_UPLOAD_SIZE_BYTES) {
     const maxMb = Math.round(env.MAX_UPLOAD_SIZE_BYTES / (1024 * 1024));
-    throw new AppError(`File exceeds maximum permitted size of ${maxMb}MB.`, 400);
+    const limitLabel = maxMb >= 1 ? `${maxMb}MB` : `${env.MAX_UPLOAD_SIZE_BYTES} bytes`;
+    throw new AppError(`File exceeds maximum permitted size of ${limitLabel}.`, 400);
   }
 
   const rawFilename = file.originalname || "document";
   const sanitizedName = sanitizeFilename(rawFilename);
   const ext = path.extname(sanitizedName).toLowerCase();
+
+  if (file.mimetype && file.mimetype.toLowerCase() === "text/plain") {
+    throw new AppError(
+      "Unsupported file type 'text/plain'. Allowed types are: .pdf, .docx",
+      400
+    );
+  }
 
   if (ext !== ".pdf" && ext !== ".docx") {
     throw new AppError(

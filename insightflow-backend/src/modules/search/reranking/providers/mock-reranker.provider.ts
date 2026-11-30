@@ -10,6 +10,7 @@
  */
 
 import type { IRerankerProvider } from "../reranker-provider.interface.js";
+import { DEFAULT_STOP_WORDS } from "../../bm25.util.js";
 import {
   type RerankRequest,
   type RerankResponse,
@@ -296,10 +297,13 @@ export class MockRerankerProvider implements IRerankerProvider {
   }
 
   private tokenize(text: string): string[] {
-    return text
+    const raw = text
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, " ")
       .split(/\s+/)
       .filter((t) => t.length > 1);
+
+    const filtered = raw.filter((t) => !DEFAULT_STOP_WORDS.has(t));
+    return filtered.length > 0 ? filtered : raw;
   }
 }

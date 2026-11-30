@@ -90,6 +90,7 @@ export class OllamaLLMProvider implements ILLMProvider {
           options: {
             temperature,
             num_predict: maxTokens,
+            repeat_penalty: 1.15,
           },
         }),
         signal: controller.signal,
@@ -225,6 +226,7 @@ export class OllamaLLMProvider implements ILLMProvider {
           options: {
             temperature,
             num_predict: maxTokens,
+            repeat_penalty: 1.15,
           },
         }),
         signal: controller.signal,

@@ -14,6 +14,7 @@ import { UserRole, AccountStatus } from "../src/modules/users/user.constants.js"
 import { generateAccessToken } from "../src/utils/jwt.util.js";
 import { hashPassword } from "../src/utils/password.util.js";
 import { AppError } from "../src/utils/app-error.util.js";
+import { env } from "../src/config/env.js";
 import {
   cloudinaryService,
   type SafeCloudinaryUploadResult,
@@ -220,6 +221,7 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
   const originalUpload = cloudinaryService.uploadDocument;
   const originalDownload = cloudinaryService.generateDownloadUrl;
   const originalDelete = cloudinaryService.deleteAsset;
+  const originalStorageProvider = env.STORAGE_PROVIDER;
 
   let uploadedAssets: string[] = [];
   let deletedAssets: string[] = [];
@@ -228,6 +230,7 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
   let downloadUrlFailureRequested = false;
 
   before(async () => {
+    (env as { STORAGE_PROVIDER: string }).STORAGE_PROVIDER = StorageProvider.CLOUDINARY;
     await connectTestDb();
     await cleanupTestData(/doc_user/);
 
@@ -283,6 +286,7 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
   });
 
   after(async () => {
+    (env as { STORAGE_PROVIDER: string }).STORAGE_PROVIDER = originalStorageProvider;
     cloudinaryService.uploadDocument = originalUpload;
     cloudinaryService.generateDownloadUrl = originalDownload;
     cloudinaryService.deleteAsset = originalDelete;
@@ -977,6 +981,109 @@ describe("Milestone 3: Document Upload & Cloudinary Storage Tests", () => {
       assert.match(downloadResult.downloadUrl, /contract-2026\.docx/);
       assert.ok(!downloadResult.downloadUrl.includes(".docx.docx"));
       assert.ok(!downloadResult.downloadUrl.includes("&format="));
+    });
+
+    test("35. Legacy DOCX records with hardcoded pageCount=1 omit pageCount in API responses while PDFs preserve pageCount", async () => {
+      const legacyDocx = await DocumentModel.create({
+        userId: new Types.ObjectId(userOneId),
+        originalName: "legacy-multi-page.docx",
+        displayName: "legacy-multi-page.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        extension: ".docx",
+        fileSize: 2048,
+        storageProvider: "local",
+        storageKey: `${userOneId}/legacy-docx/file.docx`,
+        storagePath: `/tmp/legacy-docx/file.docx`,
+        processingStatus: "completed",
+        pageCount: 1,
+        wordCount: 3000,
+      });
+
+      const multiPagePdf = await DocumentModel.create({
+        userId: new Types.ObjectId(userOneId),
+        originalName: "multi-page.pdf",
+        displayName: "multi-page.pdf",
+        mimeType: "application/pdf",
+        extension: ".pdf",
+        fileSize: 4096,
+        storageProvider: "local",
+        storageKey: `${userOneId}/multi-pdf/file.pdf`,
+        storagePath: `/tmp/multi-pdf/file.pdf`,
+        processingStatus: "completed",
+        pageCount: 7,
+        wordCount: 1500,
+      });
+
+      const docxRes = await request(app)
+        .get(`/api/v1/documents/${legacyDocx._id.toString()}`)
+        .set("Authorization", `Bearer ${userOneToken}`);
+      assert.equal(docxRes.status, 200);
+      assert.equal(docxRes.body.data.document.pageCount, undefined);
+
+      const pdfRes = await request(app)
+        .get(`/api/v1/documents/${multiPagePdf._id.toString()}`)
+        .set("Authorization", `Bearer ${userOneToken}`);
+      assert.equal(pdfRes.status, 200);
+      assert.equal(pdfRes.body.data.document.pageCount, 7);
+
+      const listRes = await request(app)
+        .get("/api/v1/documents")
+        .set("Authorization", `Bearer ${userOneToken}`);
+      assert.equal(listRes.status, 200);
+      const listedDocx = listRes.body.data.documents.find(
+        (d: { id: string }) => d.id === legacyDocx._id.toString()
+      );
+      const listedPdf = listRes.body.data.documents.find(
+        (d: { id: string }) => d.id === multiPagePdf._id.toString()
+      );
+      assert.equal(listedDocx.pageCount, undefined);
+      assert.equal(listedPdf.pageCount, 7);
+    });
+
+    test("36. Verified DOCX records return actual pageCount (including 1-page DOCX) in document API", async () => {
+      const verifiedOnePageDocx = await DocumentModel.create({
+        userId: new Types.ObjectId(userOneId),
+        originalName: "verified-one-page.docx",
+        displayName: "verified-one-page.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        extension: ".docx",
+        fileSize: 2048,
+        storageProvider: "local",
+        storageKey: `${userOneId}/verified-1p-docx/file.docx`,
+        storagePath: `/tmp/verified-1p-docx/file.docx`,
+        processingStatus: "completed",
+        pageCount: 1,
+        pageCountVerified: true,
+        wordCount: 120,
+      });
+
+      const verifiedThreePageDocx = await DocumentModel.create({
+        userId: new Types.ObjectId(userOneId),
+        originalName: "verified-three-page.docx",
+        displayName: "verified-three-page.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        extension: ".docx",
+        fileSize: 4096,
+        storageProvider: "local",
+        storageKey: `${userOneId}/verified-3p-docx/file.docx`,
+        storagePath: `/tmp/verified-3p-docx/file.docx`,
+        processingStatus: "completed",
+        pageCount: 3,
+        pageCountVerified: true,
+        wordCount: 850,
+      });
+
+      const onePageRes = await request(app)
+        .get(`/api/v1/documents/${verifiedOnePageDocx._id.toString()}`)
+        .set("Authorization", `Bearer ${userOneToken}`);
+      assert.equal(onePageRes.status, 200);
+      assert.equal(onePageRes.body.data.document.pageCount, 1);
+
+      const threePageRes = await request(app)
+        .get(`/api/v1/documents/${verifiedThreePageDocx._id.toString()}`)
+        .set("Authorization", `Bearer ${userOneToken}`);
+      assert.equal(threePageRes.status, 200);
+      assert.equal(threePageRes.body.data.document.pageCount, 3);
     });
   });
 });

@@ -170,4 +170,19 @@ describe("Phase 4.10: Mock Cross-Encoder Reranker Provider Tests", () => {
     const nonFiniteRes = await provider.rerank({ query: "q", candidates });
     assert.ok(Number.isNaN(nonFiniteRes.results[0].score));
   });
+
+  test("9. Regression: prefers exact keyword match (HSC vs SSC) without stop-word dilution", async () => {
+    const candidates = [
+      { id: "ssc-chunk", text: "What is my result? Class X (SSC) 93.16%" },
+      { id: "hsc-chunk", text: "Class XII (HSC) result 71.38% percentage" },
+    ];
+
+    const res1 = await provider.rerank({ query: "What is my HSC result?", candidates });
+    assert.strictEqual(res1.results[0].id, "hsc-chunk");
+    assert.ok(res1.results[0].score > res1.results[1].score);
+
+    const res2 = await provider.rerank({ query: "What is my HSC percentage?", candidates });
+    assert.strictEqual(res2.results[0].id, "hsc-chunk");
+    assert.ok(res2.results[0].score > res2.results[1].score);
+  });
 });

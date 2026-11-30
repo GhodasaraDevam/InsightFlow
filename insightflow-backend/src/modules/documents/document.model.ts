@@ -3,8 +3,8 @@ import type { IDocumentDocument } from "./document.types.js";
 import {
   PROCESSING_STATUSES,
   STORAGE_PROVIDERS,
-  ALLOWED_MIME_TYPES,
-  ALLOWED_EXTENSIONS,
+  MODEL_ALLOWED_MIME_TYPES,
+  MODEL_ALLOWED_EXTENSIONS,
   MAX_FILE_SIZE_BYTES,
   ProcessingStatus,
   StorageProvider,
@@ -44,7 +44,7 @@ const documentSchema = new Schema<IDocumentDocument>(
       type: String,
       required: [true, "MIME type is required"],
       enum: {
-        values: ALLOWED_MIME_TYPES,
+        values: MODEL_ALLOWED_MIME_TYPES,
         message: "Unsupported file type: {VALUE}",
       },
     },
@@ -52,7 +52,7 @@ const documentSchema = new Schema<IDocumentDocument>(
       type: String,
       required: [true, "File extension is required"],
       enum: {
-        values: ALLOWED_EXTENSIONS,
+        values: MODEL_ALLOWED_EXTENSIONS,
         message: "Unsupported file extension: {VALUE}",
       },
     },
@@ -85,6 +85,10 @@ const documentSchema = new Schema<IDocumentDocument>(
     pageCount: {
       type: Number,
       min: [0, "Page count cannot be negative"],
+      default: undefined,
+    },
+    pageCountVerified: {
+      type: Boolean,
       default: undefined,
     },
     wordCount: {

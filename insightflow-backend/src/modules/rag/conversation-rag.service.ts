@@ -448,7 +448,7 @@ export class ConversationRAGService {
         sequence: { $lt: userSequence },
       })
         .sort({ sequence: -1 })
-        .limit(env.REWRITE_MAX_TURNS ?? 6)
+        .limit(Math.max(env.REWRITE_MAX_TURNS ?? 6, 12))
         .select("role content sequence")
         .lean();
 
@@ -1159,7 +1159,7 @@ export class ConversationRAGService {
         sequence: { $lt: userSequence },
       })
         .sort({ sequence: -1 })
-        .limit(env.REWRITE_MAX_TURNS ?? 6)
+        .limit(Math.max(env.REWRITE_MAX_TURNS ?? 6, 12))
         .select("role content sequence")
         .lean();
 
@@ -1233,25 +1233,56 @@ export class ConversationRAGService {
         return;
       }
 
-      // 11. Stream LLM Generation
-      const generationResult = await this.answerService
-        .getLLM()
-        .generateAnswerStream({
-          systemPrompt: GROUNDED_ANSWER_SYSTEM_PROMPT,
-          userPrompt: prep.userPrompt,
-          signal: abortController.signal,
-          onDelta: (delta: string) => {
-            if (!sseWriter.closed && !abortController.signal.aborted) {
-              sseWriter.writeDelta(delta);
-            }
-          },
-        });
+      // 11. Stream LLM Generation (with single non-streaming fallback if stream terminates malformed before any delta)
+      let emittedDelta = false;
+      let generationResult;
+      try {
+        generationResult = await this.answerService
+          .getLLM()
+          .generateAnswerStream({
+            systemPrompt: GROUNDED_ANSWER_SYSTEM_PROMPT,
+            userPrompt: prep.userPrompt,
+            temperature: 0.0,
+            signal: abortController.signal,
+            onDelta: (delta: string) => {
+              if (delta.length > 0) {
+                emittedDelta = true;
+              }
+              if (!sseWriter.closed && !abortController.signal.aborted) {
+                sseWriter.writeDelta(delta);
+              }
+            },
+          });
+      } catch (streamErr) {
+        if (
+          streamErr instanceof LLMOutputValidationError &&
+          !emittedDelta &&
+          !abortController.signal.aborted
+        ) {
+          generationResult = await this.answerService.getLLM().generateAnswer({
+            systemPrompt: GROUNDED_ANSWER_SYSTEM_PROMPT,
+            userPrompt: prep.userPrompt,
+            temperature: 0.0,
+            signal: abortController.signal,
+          });
+          const fallbackAnswer =
+            typeof generationResult.parsedOutput?.answer === "string"
+              ? generationResult.parsedOutput.answer
+              : "";
+          if (fallbackAnswer && !sseWriter.closed && !abortController.signal.aborted) {
+            sseWriter.writeDelta(fallbackAnswer);
+          }
+        } else {
+          throw streamErr;
+        }
+      }
 
       // 12. Validate citations strictly against assembled source registry
       const answerResult = this.answerService.validateAndFormatAnswer(
         generationResult,
         prep.assembled,
-        prep.retrieval
+        prep.retrieval,
+        rewriteResult.rewrittenQuery
       );
 
       // 13. Emit verified citations

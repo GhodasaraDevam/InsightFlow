@@ -10,12 +10,14 @@ import {
 } from "../document-extraction.errors.js";
 import { countCharacters, countWords, hasMeaningfulText, countUtf8Bytes } from "../text-utils.js";
 import { env } from "../../../config/env.js";
+import { docxPaginator, type DocxPaginator } from "./docx-paginator.js";
 
 export interface DocxExtractorOptions {
   maxTextSizeBytes?: number;
   maxEntryBytes?: number;
   maxAggregateBytes?: number;
   maxEntries?: number;
+  paginator?: DocxPaginator;
 }
 
 /**
@@ -189,12 +191,14 @@ export class DocxExtractor implements IDocumentExtractor {
   private readonly maxEntryBytes: number;
   private readonly maxAggregateBytes: number;
   private readonly maxEntries: number;
+  private readonly paginator: DocxPaginator;
 
   constructor(options?: DocxExtractorOptions) {
     this.maxTextSizeBytes = options?.maxTextSizeBytes ?? env.EXTRACTION_MAX_TEXT_SIZE_BYTES;
     this.maxEntryBytes = options?.maxEntryBytes ?? env.EXTRACTION_MAX_DOCX_DECOMPRESSED_ENTRY_BYTES;
     this.maxAggregateBytes = options?.maxAggregateBytes ?? env.EXTRACTION_MAX_DOCX_AGGREGATE_DECOMPRESSED_BYTES;
     this.maxEntries = options?.maxEntries ?? env.EXTRACTION_MAX_DOCX_ENTRY_COUNT;
+    this.paginator = options?.paginator ?? docxPaginator;
   }
 
   public async extract(buffer: Buffer, signal?: AbortSignal): Promise<RawExtractionOutput> {
@@ -258,7 +262,8 @@ export class DocxExtractor implements IDocumentExtractor {
       );
     }
 
-    // DOCX does not have fixed pagination; we treat the flow as 1 document unit
+    // Keep extracted text as a single flow unit for chunking; calculate actual
+    // rendered page count via LibreOffice headless PDF conversion when available.
     const pages = [
       {
         pageNumber: 1,
@@ -268,10 +273,17 @@ export class DocxExtractor implements IDocumentExtractor {
       },
     ];
 
+    const pagination = await this.paginator.countPages(buffer, signal);
+
+    if (signal?.aborted) {
+      throw new Error("DOCX extraction aborted during pagination");
+    }
+
     return {
       rawText,
       pages,
-      pageCount: 1,
+      pageCount: pagination.pageCountAvailable ? pagination.pageCount : 1,
+      pageCountAvailable: pagination.pageCountAvailable,
       wordCount,
       characterCount,
       extractor: this.extractorName,

@@ -19,6 +19,8 @@ export interface RawExtractionOutput {
   rawText: string;
   pages: ExtractedPage[];
   pageCount: number;
+  /** False when the source format (e.g. DOCX) does not have fixed pagination. */
+  pageCountAvailable?: boolean;
   wordCount: number;
   characterCount: number;
   extractor: string;

@@ -63,7 +63,7 @@ Centralized in `src/config/cloudinary.ts`:
 ### A. Upload Lifecycle
 1. **Authentication:** Bearer token verified; active user identity established.
 2. **Rate Limiting:** `uploadRateLimiter` restricts users to 20 uploads per 15 minutes.
-3. **Multipart Parsing:** Multer buffers the single file in memory with a strict 20 MB size limit (`MAX_UPLOAD_SIZE_BYTES`).
+3. **Multipart Parsing:** Multer buffers the single file in memory with a strict 5 MB default size limit (`MAX_UPLOAD_SIZE_BYTES=5242880`).
 4. **Validation & Magic Signature Inspection:**
    - Empty file check (`buffer.length > 0`).
    - Extension verification (`.pdf` or `.docx`).
@@ -117,10 +117,10 @@ Centralized in `src/config/cloudinary.ts`:
 | Unauthorized download | Authenticated Cloudinary delivery; signed download URLs expiring in 5 minutes |
 | Cross-tenant data leakage | MongoDB queries strictly scoped to authenticated user ID |
 | Disguised malicious files | Deep byte inspection: PDF header/trailer and DOCX WordprocessingML package validation |
-| Zip bomb / Arbitrary Zip upload | Strict size limits (20MB) and Office Open XML content-type verification |
+| Zip bomb / Arbitrary Zip upload | Strict size limits (5 MB default) and Office Open XML content-type verification |
 | Path traversal / Unsafe names | Filename sanitization stripping control characters and extracting base names |
 | Secret leakage | Credentials strictly in `env.ts`; zero exposure in API responses or logs |
-| Storage exhaustion | Rate limiting (20 uploads / 15 min) and bounded 20 MB file size limit |
+| Storage exhaustion | Rate limiting (20 uploads / 15 min) and bounded 5 MB default file size limit |
 
 ---
 
@@ -133,7 +133,8 @@ Add the following to `.env`:
 CLOUDINARY_CLOUD_NAME=your_cloudinary_cloud_name
 CLOUDINARY_API_KEY=your_cloudinary_api_key
 CLOUDINARY_API_SECRET=your_cloudinary_api_secret
-MAX_UPLOAD_SIZE_BYTES=20971520
+MAX_UPLOAD_SIZE_BYTES=5242880
+EXTRACTION_MAX_FILE_SIZE_BYTES=5242880
 ```
 
 ---

@@ -4,7 +4,8 @@ import { Types } from "mongoose";
 import { DocumentModel } from "./document.model.js";
 import { ProcessingStatus, StorageProvider } from "./document.constants.js";
 import type { IDocumentDocument } from "./document.types.js";
-import { JobType, DEFAULT_MAX_ATTEMPTS } from "../processing-jobs/processing-job.constants.js";
+import { JobType, JobStatus, DEFAULT_MAX_ATTEMPTS } from "../processing-jobs/processing-job.constants.js";
+import { ProcessingJob } from "../processing-jobs/processing-job.model.js";
 import { jobQueueService } from "../../queues/job-queue.service.js";
 import {
   getConfiguredStorageProvider,
@@ -47,19 +48,35 @@ export interface PaginatedDocumentsResponse {
   };
 }
 
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 const toSafeDocument = (doc: IDocumentDocument | (Record<string, unknown> & { _id: Types.ObjectId })): SafeDocumentResponse => {
+  const mimeType = doc.mimeType as string;
+  const extension = doc.extension as string;
+  const rawPageCount = doc.pageCount as number | undefined;
+  const pageCountVerified = doc.pageCountVerified as boolean | undefined;
+  const isDocx = mimeType === DOCX_MIME_TYPE || extension?.toLowerCase() === ".docx";
+  // Legacy DOCX records stored a hardcoded placeholder pageCount of 1 before
+  // pageCountAvailable=false / pageCountVerified was introduced; do not present
+  // unverified pageCount=1 as real pagination.
+  const pageCount =
+    isDocx && rawPageCount === 1 && pageCountVerified !== true
+      ? undefined
+      : rawPageCount;
+
   return {
     id: doc._id.toString(),
     originalName: doc.originalName as string,
     displayName: doc.displayName as string,
-    mimeType: doc.mimeType as string,
-    extension: doc.extension as string,
+    mimeType,
+    extension,
     fileSize: doc.fileSize as number,
     storageProvider: doc.storageProvider as string,
     checksum: doc.checksum as string | undefined,
     processingStatus: doc.processingStatus as string,
     processingError: doc.processingError as string | undefined,
-    pageCount: doc.pageCount as number | undefined,
+    pageCount,
     wordCount: doc.wordCount as number | undefined,
     characterCount: doc.characterCount as number | undefined,
     createdAt: doc.createdAt as Date,
@@ -200,10 +217,16 @@ export class DocumentService {
     const sortField = query.sortBy || "createdAt";
     const sortDirection = query.sortOrder === "asc" ? 1 : -1;
 
+    const sortQuery = DocumentModel.find(filter);
+
+    if (sortField === "originalName") {
+      sortQuery.collation({ locale: "en", strength: 2, numericOrdering: true });
+    }
+
     const [totalDocuments, documents] = await Promise.all([
       DocumentModel.countDocuments(filter),
-      DocumentModel.find(filter)
-        .sort({ [sortField]: sortDirection })
+      sortQuery
+        .sort({ [sortField]: sortDirection, _id: sortDirection })
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -379,6 +402,25 @@ export class DocumentService {
     document.isDeleted = true;
     document.deletedAt = new Date();
     await document.save();
+
+    // 3. Cancel any queued processing jobs for this deleted document so workers do not retry them
+    await ProcessingJob.updateMany(
+      {
+        documentId: document._id,
+        userId: document.userId,
+        status: JobStatus.QUEUED,
+      },
+      {
+        $set: {
+          status: JobStatus.FAILED,
+          errorMessage: "Document deleted before processing",
+          completedAt: new Date(),
+        },
+        $unset: {
+          activeKey: 1,
+        },
+      }
+    );
 
     return {
       id: document._id.toString(),

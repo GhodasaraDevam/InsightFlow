@@ -494,4 +494,75 @@ describe("Phase 5.0.1: Local Environment Configuration & Feature Flagging Tests"
       assert.strictEqual(result.data.RERANKER_ENABLED, false);
     }
   });
+
+  it("20. TRUST_PROXY_HOPS defaults to 0, accepts valid hop counts, and rejects invalid values", () => {
+    const defaultRes = envSchema.safeParse(baseValidCloudConfig);
+    assert.strictEqual(defaultRes.success, true);
+    if (defaultRes.success) {
+      assert.strictEqual(defaultRes.data.TRUST_PROXY_HOPS, 0);
+    }
+
+    const oneHopRes = envSchema.safeParse({
+      ...baseValidCloudConfig,
+      TRUST_PROXY_HOPS: "1",
+    });
+    assert.strictEqual(oneHopRes.success, true);
+    if (oneHopRes.success) {
+      assert.strictEqual(oneHopRes.data.TRUST_PROXY_HOPS, 1);
+    }
+
+    const invalidValues = ["", "   ", "-1", "1.5", "true", "all", "11", "abc"];
+    for (const badVal of invalidValues) {
+      const invalidRes = envSchema.safeParse({
+        ...baseValidCloudConfig,
+        TRUST_PROXY_HOPS: badVal,
+      });
+      assert.strictEqual(
+        invalidRes.success,
+        false,
+        `Expected TRUST_PROXY_HOPS='${badVal}' to be rejected`
+      );
+      if (!invalidRes.success) {
+        assert.ok(
+          invalidRes.error.issues.some((i) => i.path.includes("TRUST_PROXY_HOPS")),
+          `Expected TRUST_PROXY_HOPS issue for '${badVal}'`
+        );
+      }
+    }
+  });
+
+  it("21. HOST is optional, trims valid values, normalizes empty strings to undefined, and rejects whitespace", () => {
+    const omittedRes = envSchema.safeParse(baseValidCloudConfig);
+    assert.strictEqual(omittedRes.success, true);
+    if (omittedRes.success) {
+      assert.strictEqual(omittedRes.data.HOST, undefined);
+    }
+
+    const emptyRes = envSchema.safeParse({
+      ...baseValidCloudConfig,
+      HOST: "   ",
+    });
+    assert.strictEqual(emptyRes.success, true);
+    if (emptyRes.success) {
+      assert.strictEqual(emptyRes.data.HOST, undefined);
+    }
+
+    const loopbackRes = envSchema.safeParse({
+      ...baseValidCloudConfig,
+      HOST: " 127.0.0.1 ",
+    });
+    assert.strictEqual(loopbackRes.success, true);
+    if (loopbackRes.success) {
+      assert.strictEqual(loopbackRes.data.HOST, "127.0.0.1");
+    }
+
+    const badHostRes = envSchema.safeParse({
+      ...baseValidCloudConfig,
+      HOST: "127.0.0.1 0.0.0.0",
+    });
+    assert.strictEqual(badHostRes.success, false);
+    if (!badHostRes.success) {
+      assert.ok(badHostRes.error.issues.some((i) => i.path.includes("HOST")));
+    }
+  });
 });

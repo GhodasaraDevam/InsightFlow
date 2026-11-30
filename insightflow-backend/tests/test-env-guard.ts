@@ -62,10 +62,27 @@ export function enforceIntegrationTestEnvironment(): void {
 
   // Override MONGODB_URI so application modules importing env.ts consume TEST_MONGODB_URI
   process.env.MONGODB_URI = testUri.trim();
+
+  // Prevent developer .env local-profile settings (ollama/local/768) from leaking into
+  // integration tests that expect the isolated test defaults unless explicitly overridden.
+  process.env.RETRIEVAL_ENGINE ??= "atlas";
+  process.env.EMBEDDING_PROVIDER ??= "mock";
+  process.env.EMBEDDING_MODEL ??= "text-embedding-3-small";
+  process.env.EMBEDDING_DIMENSIONS ??= "1536";
+  process.env.LLM_PROVIDER ??= "mock";
+  process.env.LLM_MODEL ??= "gpt-4o-mini";
+  process.env.STORAGE_PROVIDER ??= "local";
+  process.env.OLLAMA_BASE_URL ??= "http://localhost:11434";
+  process.env.RERANKER_ENABLED ??= "false";
+  process.env.RERANKER_PROVIDER ??= "mock";
+  process.env.RERANKER_MODEL ??= "rerank-v3.5";
+  process.env.RAG_MIN_RELEVANCE_SCORE ??= "0.35";
 }
 
 // When loaded via tsx --import ./tests/test-env-guard.ts, execute immediately
-const isPreloadEntry = process.argv.some((arg) => arg.includes("test-env-guard"));
+const isPreloadEntry =
+  process.argv.some((arg) => arg.includes("test-env-guard")) ||
+  process.execArgv.some((arg) => arg.includes("test-env-guard"));
 if (isPreloadEntry) {
   enforceIntegrationTestEnvironment();
 }

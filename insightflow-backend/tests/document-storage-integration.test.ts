@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { Types } from "mongoose";
 
 import { DocumentModel } from "../src/modules/documents/document.model.js";
+import { ProcessingJob } from "../src/modules/processing-jobs/processing-job.model.js";
 import { documentService } from "../src/modules/documents/document.service.js";
 import { jobQueueService } from "../src/queues/job-queue.service.js";
 import { cloudinaryService } from "../src/services/cloudinary.service.js";
@@ -20,6 +21,10 @@ import { env } from "../src/config/env.js";
 import { StorageProvider } from "../src/modules/documents/document.constants.js";
 import { AppError } from "../src/utils/app-error.util.js";
 import { localStorageProvider } from "../src/modules/storage/local-storage.provider.js";
+import {
+  getConfiguredStorageProvider,
+  getStorageProvider,
+} from "../src/modules/storage/storage.factory.js";
 
 describe("Phase 5.0.6: Document Storage Lifecycle & Worker Integration Tests", () => {
   let tempStorageRoot: string;
@@ -29,6 +34,7 @@ describe("Phase 5.0.6: Document Storage Lifecycle & Worker Integration Tests", (
   // Stored references for restoring mocks
   const origCreate = DocumentModel.create;
   const origFindOne = DocumentModel.findOne;
+  const origJobUpdateMany = ProcessingJob.updateMany;
   const origEnqueue = jobQueueService.enqueueJob;
   const origCloudinaryUpload = cloudinaryService.uploadDocument;
   const origCloudinaryDelete = cloudinaryService.deleteAsset;
@@ -47,6 +53,9 @@ describe("Phase 5.0.6: Document Storage Lifecycle & Worker Integration Tests", (
 
     // Point provider to temp dir
     (localStorageProvider as unknown as { storageRoot: string }).storageRoot = tempStorageRoot;
+
+    // Default stub for ProcessingJob.updateMany in unit tests without live DB
+    (ProcessingJob as any).updateMany = async () => ({ modifiedCount: 0 });
   });
 
   afterEach(() => {
@@ -56,6 +65,7 @@ describe("Phase 5.0.6: Document Storage Lifecycle & Worker Integration Tests", (
 
     DocumentModel.create = origCreate;
     DocumentModel.findOne = origFindOne;
+    ProcessingJob.updateMany = origJobUpdateMany;
     jobQueueService.enqueueJob = origEnqueue;
     cloudinaryService.uploadDocument = origCloudinaryUpload;
     cloudinaryService.deleteAsset = origCloudinaryDelete;
@@ -567,6 +577,65 @@ describe("Phase 5.0.6: Document Storage Lifecycle & Worker Integration Tests", (
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+  });
+
+  // =========================================================================
+  // 5. Root Cause Regression Tests: Local Storage Provider Configuration
+  // =========================================================================
+  describe("5. Root Cause Regression Tests", () => {
+    test("getConfiguredStorageProvider resolves localStorageProvider when STORAGE_PROVIDER is local", () => {
+      (env as { STORAGE_PROVIDER: string }).STORAGE_PROVIDER = "local";
+      const provider = getConfiguredStorageProvider();
+      assert.equal(provider.name, "local");
+      assert.equal(provider, localStorageProvider);
+    });
+
+    test("getStorageProvider rejects unsupported provider names with HTTP 500 AppError", () => {
+      assert.throws(
+        () => getStorageProvider("s3"),
+        (err: unknown) => {
+          assert.ok(err instanceof AppError);
+          assert.equal((err as AppError).statusCode, 500);
+          assert.match((err as AppError).message, /Unsupported or unconfigured storage provider/i);
+          return true;
+        }
+      );
+    });
+
+    test("root cause verification: Cloudinary upload failure throws HTTP 502 with exact message", async () => {
+      (env as { STORAGE_PROVIDER: string }).STORAGE_PROVIDER = "cloudinary";
+
+      cloudinaryService.uploadDocument = async () => {
+        throw new AppError("Failed to upload document to storage provider", 502);
+      };
+
+      const userId = new Types.ObjectId().toString();
+      const mockFile: Express.Multer.File = {
+        buffer: Buffer.from(
+          "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+          "utf8"
+        ),
+        originalname: "rootcause-fail.pdf",
+        mimetype: "application/pdf",
+        size: 78,
+        fieldname: "file",
+        encoding: "7bit",
+        destination: "",
+        filename: "",
+        path: "",
+        stream: null as any,
+      };
+
+      await assert.rejects(
+        async () => documentService.uploadDocument(userId, mockFile),
+        (err: unknown) => {
+          assert.ok(err instanceof AppError);
+          assert.equal((err as AppError).statusCode, 502);
+          assert.equal((err as AppError).message, "Failed to upload document to storage provider");
+          return true;
+        }
+      );
     });
   });
 });

@@ -17,6 +17,7 @@ export const CLOUDINARY_CONFIG = {
   RESOURCE_TYPE: "raw" as const,
   DELIVERY_TYPE: "authenticated" as const,
   DEFAULT_DOWNLOAD_EXPIRATION_SECONDS: 300, // 5 minutes
+  DEFAULT_UPLOAD_TIMEOUT_MS: 30_000, // 30 seconds
 };
 
 /**

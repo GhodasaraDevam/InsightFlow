@@ -37,8 +37,7 @@ export class ContextAssemblyService {
   constructor(options: ContextAssemblyOptions = {}) {
     this.defaultMaxChunks = options.maxContextChunks ?? env.RAG_MAX_CONTEXT_CHUNKS ?? 10;
     this.defaultMaxTokens = options.maxContextTokens ?? env.RAG_MAX_CONTEXT_TOKENS ?? 3000;
-    // Cosine similarity default (0.65) is uncalibrated until validated against labeled domain data
-    this.defaultMinScore = options.minScore ?? env.RAG_MIN_RELEVANCE_SCORE ?? 0.65;
+    this.defaultMinScore = options.minScore ?? env.RAG_MIN_RELEVANCE_SCORE ?? 0.35;
     this.defaultMinRerankScore = options.minRerankScore ?? env.RAG_MIN_RERANK_SCORE;
     this.defaultMinRrfScore = options.minRrfScore;
   }
